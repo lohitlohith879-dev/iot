@@ -1,0 +1,540 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta http-equiv="Cache-Control" content="no-store, no-cache, must-revalidate" />
+  <title>HelioPulse — Solar IoT Dashboard</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link
+    href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@500;700&display=swap"
+    rel="stylesheet"
+  />
+  <link rel="stylesheet" href="styles.css" />
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.7/dist/chart.umd.min.js" defer></script>
+  <script src="app.js" defer></script>
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Mobile Sidebar Backdrop -->
+    <div id="sidebarBackdrop" class="sidebar-backdrop" aria-hidden="true"></div>
+
+    <!-- Navigation Sidebar -->
+    <aside id="sidebar" class="sidebar" aria-label="Dashboard Navigation">
+      <div class="sidebar-brand">
+        <div class="brand-icon" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="12" cy="12" r="4"></circle>
+            <path d="M12 2v2"></path>
+            <path d="M12 20v2"></path>
+            <path d="m4.93 4.93 1.41 1.41"></path>
+            <path d="m17.66 17.66 1.41 1.41"></path>
+            <path d="M2 12h2"></path>
+            <path d="M20 12h2"></path>
+            <path d="m6.34 17.66-1.41 1.41"></path>
+            <path d="m19.07 4.93-1.41 1.41"></path>
+          </svg>
+        </div>
+        <div class="brand-text">
+          <span class="brand-title">HelioPulse</span>
+          <span class="brand-subtitle">ESP32 Solar Telemetry</span>
+        </div>
+        <button id="closeSidebarBtn" class="icon-btn mobile-only" type="button" aria-label="Close navigation menu">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <path d="M18 6 6 18M6 6l12 12" />
+          </svg>
+        </button>
+      </div>
+
+      <nav class="sidebar-nav">
+        <span class="nav-section-label">Monitoring</span>
+        <a href="#overview" class="nav-link active" data-section="overview">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <rect x="3" y="3" width="7" height="7" rx="1.5" />
+            <rect x="14" y="3" width="7" height="7" rx="1.5" />
+            <rect x="3" y="14" width="7" height="7" rx="1.5" />
+            <rect x="14" y="14" width="7" height="7" rx="1.5" />
+          </svg>
+          <span>Overview</span>
+        </a>
+        <a href="#voltage-section" class="nav-link" data-section="voltage-section">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <path d="M13 2 3 14h9l-1 8 10-12h-9l1-8z" />
+          </svg>
+          <span>Solar Voltage</span>
+        </a>
+        <a href="#relay-section" class="nav-link" data-section="relay-section">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <path d="M18.36 6.64a9 9 0 1 1-12.73 0" />
+            <line x1="12" y1="2" x2="12" y2="12" />
+          </svg>
+          <span>Relay Control</span>
+        </a>
+        <a href="#graph-section" class="nav-link" data-section="graph-section">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <path d="M3 3v18h18" />
+            <path d="m19 9-5 5-4-4-3 3" />
+          </svg>
+          <span>Live Voltage Graph</span>
+        </a>
+        <a href="#wifi-section" class="nav-link" data-section="wifi-section">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <path d="M5 12.55a11 11 0 0 1 14.08 0" />
+            <path d="M1.42 9a16 16 0 0 1 21.16 0" />
+            <path d="M8.53 16.11a6 6 0 0 1 6.95 0" />
+            <line x1="12" y1="20" x2="12.01" y2="20" />
+          </svg>
+          <span>Device &amp; Wi-Fi</span>
+        </a>
+        <a href="#system-section" class="nav-link" data-section="system-section">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <rect x="4" y="4" width="16" height="16" rx="2" />
+            <rect x="9" y="9" width="6" height="6" />
+            <path d="M9 1v3M15 1v3M9 20v3M15 20v3M20 9h3M20 14h3M1 9h3M1 14h3" />
+          </svg>
+          <span>System Status</span>
+        </a>
+      </nav>
+
+      <!-- Render Backend & Device Configuration -->
+      <section id="settings-section" class="sidebar-config" aria-label="Backend Connection Settings">
+        <div class="config-header">
+          <span>Cloud Connection</span>
+          <span class="config-pill" id="modeBadge">RENDER</span>
+        </div>
+
+        <form id="connectionSettingsForm" class="settings-form" autocomplete="off">
+          <div class="setting-field">
+            <label for="backendUrlInput" class="setting-label">Render Backend URL</label>
+            <input
+              id="backendUrlInput"
+              type="url"
+              class="ip-input"
+              placeholder="https://your-backend.onrender.com"
+              required
+            />
+          </div>
+
+          <div class="setting-field">
+            <label for="deviceIdInput" class="setting-label">ESP32 Device ID</label>
+            <input
+              id="deviceIdInput"
+              type="text"
+              class="ip-input"
+              placeholder="HELIOPULSE_ESP32_01"
+              required
+            />
+          </div>
+
+          <div class="setting-field">
+            <label for="refreshIntervalInput" class="setting-label">Refresh (seconds)</label>
+            <input
+              id="refreshIntervalInput"
+              type="number"
+              min="1"
+              max="60"
+              step="1"
+              class="ip-input"
+              value="2"
+              required
+            />
+          </div>
+
+          <button type="submit" id="saveSettingsBtn" class="btn-save-ip btn-full">
+            Save &amp; Connect
+          </button>
+        </form>
+
+        <p id="settingsFeedback" class="ip-feedback" role="status" aria-live="polite"></p>
+      </section>
+
+      <div class="sidebar-footer">
+        <div class="footer-metric">
+          <span class="footer-label">Polling Rate</span>
+          <span class="footer-value" id="sidebarPollingRate">2.0 s</span>
+        </div>
+        <div class="footer-metric">
+          <span class="footer-label">Buffer</span>
+          <span class="footer-value" id="sidebarBufferCount">0 / 60</span>
+        </div>
+      </div>
+    </aside>
+
+    <!-- Main Content -->
+    <div class="main-wrapper">
+      <header class="top-header" id="overview">
+        <div class="header-left">
+          <button id="openSidebarBtn" class="icon-btn mobile-only" type="button" aria-label="Open navigation menu">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <line x1="3" y1="6" x2="21" y2="6" />
+              <line x1="3" y1="12" x2="21" y2="12" />
+              <line x1="3" y1="18" x2="21" y2="18" />
+            </svg>
+          </button>
+          <div>
+            <h1 class="header-title">Solar IoT Dashboard</h1>
+            <p class="header-subtitle">HelioPulse — ESP32, Render Cloud Backend &amp; Upstash Redis (Mumbai)</p>
+          </div>
+        </div>
+
+        <div class="header-right">
+          <div class="loading-pill hidden" id="apiLoadingIndicator" aria-live="polite">
+            <span class="spinner" aria-hidden="true"></span>
+            <span id="apiLoadingText">Syncing...</span>
+          </div>
+
+          <div class="status-chip" title="ESP32 Cloud Telemetry Status">
+            <span class="status-dot offline" id="headerStatusDot"></span>
+            <div class="status-chip-text">
+              <span class="status-chip-label">ESP32</span>
+              <span class="status-chip-value" id="headerConnectionText">Offline</span>
+            </div>
+          </div>
+
+          <div class="header-time-box">
+            <span class="time-label">Last Update</span>
+            <span class="time-value" id="headerLastUpdate">N/A</span>
+          </div>
+        </div>
+      </header>
+
+      <main class="dashboard-content">
+        <div id="alertBanner" class="alert-banner hidden" role="alert">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <circle cx="12" cy="12" r="10" />
+            <line x1="12" y1="8" x2="12" y2="12" />
+            <line x1="12" y1="16" x2="12.01" y2="16" />
+          </svg>
+          <span id="alertMessage">Configure your Render Backend URL in the sidebar to connect.</span>
+          <button type="button" id="retryConnectionBtn" class="alert-action-btn">Retry Now</button>
+        </div>
+
+        <!-- Primary Cards -->
+        <section class="top-cards-grid" aria-label="Solar Voltage and Relay Control">
+          <!-- Solar Voltage Card -->
+          <article id="voltage-section" class="card voltage-card">
+            <div class="card-header">
+              <div class="card-title-group">
+                <span class="card-icon solar-icon" aria-hidden="true">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                    <path d="M13 2 3 14h9l-1 8 10-12h-9l1-8z" />
+                  </svg>
+                </span>
+                <div>
+                  <h2 class="card-title">Solar Panel Voltage</h2>
+                  <p class="card-subtitle">12V Solar Panel via GPIO34 (68kΩ + 10kΩ divider)</p>
+                </div>
+              </div>
+              <span class="live-badge paused" id="voltageLiveBadge">
+                <span class="pulse-ring"></span>
+                <span id="voltageLiveText">WAITING</span>
+              </span>
+            </div>
+
+            <div class="voltage-body">
+              <div class="voltage-gauge-wrap">
+                <svg class="voltage-gauge" viewBox="0 0 180 180">
+                  <defs>
+                    <linearGradient id="solarGaugeGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+                      <stop offset="0%" stop-color="#38bdf8" />
+                      <stop offset="50%" stop-color="#22c55e" />
+                      <stop offset="100%" stop-color="#facc15" />
+                    </linearGradient>
+                  </defs>
+                  <circle class="gauge-track" cx="90" cy="90" r="74" />
+                  <circle
+                    id="voltageGaugeArc"
+                    class="gauge-progress"
+                    cx="90"
+                    cy="90"
+                    r="74"
+                    stroke="url(#solarGaugeGrad)"
+                  />
+                </svg>
+                <div class="gauge-center">
+                  <span class="voltage-readout" id="voltageValue">N/A</span>
+                  <span class="voltage-unit">VOLTS (V)</span>
+                  <span class="voltage-tier-pill" id="voltageTier">Offline</span>
+                </div>
+              </div>
+
+              <div class="voltage-stats-col">
+                <div class="voltage-bar-block">
+                  <div class="bar-label-row">
+                    <span>Output Level</span>
+                    <span id="voltagePercentLabel">0%</span>
+                  </div>
+                  <div class="voltage-bar-track" role="progressbar" aria-valuemin="0" aria-valuemax="25" aria-valuenow="0" id="voltageProgressBar">
+                    <div class="voltage-bar-fill" id="voltageBarFill"></div>
+                  </div>
+                </div>
+
+                <div class="minmax-grid three-col">
+                  <div class="stat-tile min-tile">
+                    <span class="stat-label">Minimum</span>
+                    <div class="stat-value-row">
+                      <span class="stat-value" id="minVoltage">N/A</span>
+                      <span class="stat-unit">V</span>
+                    </div>
+                  </div>
+                  <div class="stat-tile avg-tile">
+                    <span class="stat-label">Average</span>
+                    <div class="stat-value-row">
+                      <span class="stat-value" id="cardAvgVoltage">N/A</span>
+                      <span class="stat-unit">V</span>
+                    </div>
+                  </div>
+                  <div class="stat-tile max-tile">
+                    <span class="stat-label">Maximum</span>
+                    <div class="stat-value-row">
+                      <span class="stat-value" id="maxVoltage">N/A</span>
+                      <span class="stat-unit">V</span>
+                    </div>
+                  </div>
+                </div>
+
+                <div class="voltage-actions">
+                  <button type="button" id="resetStatsBtn" class="btn-subtle">Reset Stats</button>
+                  <span class="sample-counter">Readings: <strong id="totalReadingsCount">0</strong></span>
+                </div>
+              </div>
+            </div>
+          </article>
+
+          <!-- Relay Control Card -->
+          <article id="relay-section" class="card relay-card">
+            <div class="card-header">
+              <div class="card-title-group">
+                <span class="card-icon relay-icon" aria-hidden="true">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                    <path d="M18.36 6.64a9 9 0 1 1-12.73 0" />
+                    <line x1="12" y1="2" x2="12" y2="12" />
+                  </svg>
+                </span>
+                <div>
+                  <h2 class="card-title">Load Relay Control</h2>
+                  <p class="card-subtitle">GPIO26 Active LOW switching via Render &amp; Redis</p>
+                </div>
+              </div>
+              <span class="relay-conn-pill" id="relayConnPill">Disconnected</span>
+            </div>
+
+            <div class="relay-body">
+              <div id="relayStatusCard" class="relay-status-display is-off" aria-live="polite">
+                <div class="relay-orb-wrapper">
+                  <div class="relay-orb" id="relayOrb">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
+                      <path d="M18.36 6.64a9 9 0 1 1-12.73 0" />
+                      <line x1="12" y1="2" x2="12" y2="12" />
+                    </svg>
+                  </div>
+                </div>
+                <div class="relay-status-meta">
+                  <span class="relay-status-caption">Confirmed Hardware Relay State</span>
+                  <div class="relay-state-row">
+                    <span class="relay-state-badge" id="relayStateBadge">N/A</span>
+                    <span class="relay-state-desc" id="relayStateDesc">Awaiting ESP32 confirmation</span>
+                  </div>
+                </div>
+              </div>
+
+              <div class="relay-controls-grid">
+                <button type="button" id="relayOnBtn" class="relay-btn relay-btn-on" aria-pressed="false">
+                  <span class="relay-btn-dot"></span>
+                  <span class="relay-btn-text">TURN ON</span>
+                  <span class="relay-btn-sub">GPIO26 = LOW</span>
+                </button>
+                <button type="button" id="relayOffBtn" class="relay-btn relay-btn-off" aria-pressed="false">
+                  <span class="relay-btn-dot"></span>
+                  <span class="relay-btn-text">TURN OFF</span>
+                  <span class="relay-btn-sub">GPIO26 = HIGH</span>
+                </button>
+              </div>
+
+              <p id="relayNotification" class="relay-notification hidden" role="status" aria-live="polite"></p>
+
+              <div class="relay-endpoint-bar">
+                <span>Last Command:</span>
+                <code id="relayLastEndpoint">None sent</code>
+              </div>
+            </div>
+          </article>
+        </section>
+
+        <!-- Live Voltage Graph -->
+        <section id="graph-section" class="card graph-card" aria-label="Live Voltage History Graph">
+          <div class="card-header graph-header">
+            <div class="card-title-group">
+              <span class="card-icon chart-icon" aria-hidden="true">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                  <path d="M3 3v18h18" />
+                  <path d="m19 9-5 5-4-4-3 3" />
+                </svg>
+              </span>
+              <div>
+                <h2 class="card-title">Live Voltage History</h2>
+                <p class="card-subtitle" id="graphSubtitle">Rolling 60-reading telemetry window (2 s interval)</p>
+              </div>
+            </div>
+
+            <div class="graph-meta">
+              <span class="graph-stat">Avg: <strong id="avgVoltage">N/A</strong></span>
+              <span class="graph-stat">Window: <strong id="windowCount">0 / 60</strong></span>
+              <button type="button" id="clearGraphBtn" class="btn-subtle">Clear Graph</button>
+            </div>
+          </div>
+
+          <div class="chart-container">
+            <canvas id="voltageChart" aria-label="Real-time solar panel voltage line chart"></canvas>
+          </div>
+        </section>
+
+        <!-- Device Connection & Wi-Fi Signal -->
+        <section id="wifi-section" class="top-cards-grid device-wifi-grid" aria-label="Device and Wi-Fi Telemetry">
+          <article class="card device-card">
+            <div class="card-header">
+              <div class="card-title-group">
+                <span class="card-icon system-icon" aria-hidden="true">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                    <rect x="4" y="4" width="16" height="16" rx="2" />
+                    <rect x="9" y="9" width="6" height="6" />
+                    <path d="M9 1v3M15 1v3M9 20v3M15 20v3M20 9h3M20 14h3M1 9h3M1 14h3" />
+                  </svg>
+                </span>
+                <div>
+                  <h2 class="card-title">Device Connection</h2>
+                  <p class="card-subtitle">ESP32 Device ID, local IP, and runtime uptime</p>
+                </div>
+              </div>
+              <span class="relay-conn-pill" id="deviceConnBadge">Offline</span>
+            </div>
+
+            <div class="mini-telemetry-grid">
+              <div class="sys-item">
+                <span class="sys-label">Device ID</span>
+                <span class="sys-value mono" id="cardDeviceName">N/A</span>
+              </div>
+              <div class="sys-item">
+                <span class="sys-label">ESP32 Local IP</span>
+                <span class="sys-value mono" id="cardDeviceIp">N/A</span>
+              </div>
+              <div class="sys-item">
+                <span class="sys-label">Device Uptime</span>
+                <span class="sys-value mono" id="cardDeviceUptime">N/A</span>
+              </div>
+              <div class="sys-item">
+                <span class="sys-label">Last Update Time</span>
+                <span class="sys-value mono" id="cardLastUpdate">N/A</span>
+              </div>
+            </div>
+          </article>
+
+          <article class="card wifi-card">
+            <div class="card-header">
+              <div class="card-title-group">
+                <span class="card-icon chart-icon" aria-hidden="true">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                    <path d="M5 12.55a11 11 0 0 1 14.08 0" />
+                    <path d="M1.42 9a16 16 0 0 1 21.16 0" />
+                    <path d="M8.53 16.11a6 6 0 0 1 6.95 0" />
+                    <line x1="12" y1="20" x2="12.01" y2="20" />
+                  </svg>
+                </span>
+                <div>
+                  <h2 class="card-title">Wi-Fi Signal</h2>
+                  <p class="card-subtitle">vivo Y200e 5G hotspot link quality &amp; RSSI</p>
+                </div>
+              </div>
+              <div class="rssi-bars" id="rssiBars" aria-label="Wi-Fi signal strength bars">
+                <span class="rssi-bar bar-1"></span>
+                <span class="rssi-bar bar-2"></span>
+                <span class="rssi-bar bar-3"></span>
+                <span class="rssi-bar bar-4"></span>
+              </div>
+            </div>
+
+            <div class="mini-telemetry-grid">
+              <div class="sys-item">
+                <span class="sys-label">Wi-Fi Status</span>
+                <div class="sys-value-row">
+                  <span class="status-dot offline" id="cardWifiDot"></span>
+                  <span class="sys-value" id="cardWifiStatus">Disconnected</span>
+                </div>
+              </div>
+              <div class="sys-item">
+                <span class="sys-label">Signal Strength (RSSI)</span>
+                <span class="sys-value mono" id="cardWifiRssi">N/A</span>
+              </div>
+              <div class="sys-item">
+                <span class="sys-label">Signal Quality</span>
+                <span class="sys-value" id="cardWifiQuality">N/A</span>
+              </div>
+              <div class="sys-item">
+                <span class="sys-label">Cloud Database</span>
+                <span class="sys-value" id="cardRedisStatus">Checking...</span>
+              </div>
+            </div>
+          </article>
+        </section>
+
+        <!-- System Status -->
+        <section id="system-section" class="card system-card" aria-label="System Status">
+          <div class="card-header">
+            <div class="card-title-group">
+              <span class="card-icon system-icon" aria-hidden="true">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                  <rect x="4" y="4" width="16" height="16" rx="2" />
+                  <rect x="9" y="9" width="6" height="6" />
+                </svg>
+              </span>
+              <div>
+                <h2 class="card-title">System Information &amp; Cloud Status</h2>
+                <p class="card-subtitle">Vercel Frontend → Render Backend → Upstash Redis (Mumbai) → ESP32</p>
+              </div>
+            </div>
+          </div>
+
+          <div class="system-grid">
+            <div class="sys-item">
+              <span class="sys-label">Render Backend Status</span>
+              <div class="sys-value-row">
+                <span class="status-dot offline" id="sysBackendDot"></span>
+                <span class="sys-value" id="sysBackendStatus">Disconnected</span>
+              </div>
+            </div>
+
+            <div class="sys-item">
+              <span class="sys-label">Upstash Redis (Mumbai)</span>
+              <span class="sys-value" id="sysRedisStatus">Unknown</span>
+            </div>
+
+            <div class="sys-item">
+              <span class="sys-label">Active Backend URL</span>
+              <span class="sys-value mono" id="sysBaseUrl">Not configured</span>
+            </div>
+
+            <div class="sys-item">
+              <span class="sys-label">ESP32 Telemetry Status</span>
+              <div class="sys-value-row">
+                <span class="status-dot offline" id="sysWifiDot"></span>
+                <span class="sys-value" id="sysWifiStatus">Offline</span>
+              </div>
+            </div>
+
+            <div class="sys-item">
+              <span class="sys-label">Last Data Update</span>
+              <span class="sys-value mono" id="sysLastUpdate">N/A</span>
+            </div>
+
+            <div class="sys-item">
+              <span class="sys-label">Relay Sync State</span>
+              <span class="sys-value" id="sysRelayStatus">Disconnected</span>
+            </div>
+          </div>
+        </section>
+      </main>
+    </div>
+  </div>
+</body>
+</html>

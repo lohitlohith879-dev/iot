@@ -1,0 +1,13 @@
+# Environment variables & hardware secrets (never commit)
+.env
+.env.*
+!.env.example
+**/arduino_secrets.h
+
+# Dependencies
+node_modules/
+
+# Build & local caches
+dist/
+.DS_Store
+Thumbs.db
