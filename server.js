@@ -1,4 +1,5 @@
 import "dotenv/config";
+import crypto from "node:crypto";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { Redis } from "@upstash/redis";
@@ -9,11 +10,16 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 const PORT = Number.parseInt(process.env.PORT || "3050", 10);
-const ALLOWED_ORIGIN = process.env.ALLOWED_ORIGIN || "*";
-const DEFAULT_DEVICE_ID = (process.env.DEFAULT_DEVICE_ID || "HELIOPULSE_ESP32_01").trim();
-const STALE_AFTER_MS = 15000;
-const RELAY_ACK_TIMEOUT_MS = 5000;
+const HOST = "0.0.0.0";
+const DEFAULT_DEVICE_ID = "esp32-dual-line-01";
+const REDIS_PREFIX = (process.env.REDIS_PREFIX || "dual-line").trim().replace(/:+$/, "");
+const TELEMETRY_TTL_SEC = 86400; // 24 hours
+const STALE_AFTER_MS = 15000;    // 15 seconds offline threshold
+const TOKEN_TTL_MS = 12 * 60 * 60 * 1000;
 
+// ============================================================================
+// Redis Client (Server-side only)
+// ============================================================================
 let cachedRedis = null;
 function getRedis() {
   const url = (process.env.UPSTASH_REDIS_REST_URL || "").trim();
@@ -29,16 +35,10 @@ function getRedis() {
 
 function keysFor(deviceId) {
   const safeId = deviceId.replace(/[^a-zA-Z0-9_-]/g, "");
-  const base = `heliopulse:device:${safeId}`;
   return {
-    telemetry: `${base}:telemetry`,
-    voltage: `${base}:voltage`,
-    relay: `${base}:relay`,
-    status: `${base}:status`,
-    lastSeen: `${base}:last_seen`,
-    rssi: `${base}:rssi`,
-    desiredRelay: `${base}:desired_relay`,
-    history: `${base}:history`,
+    telemetry: `${REDIS_PREFIX}:device:${safeId}:telemetry`,
+    history: `${REDIS_PREFIX}:device:${safeId}:history`,
+    commands: `${REDIS_PREFIX}:device:${safeId}:commands`,
   };
 }
 
@@ -49,48 +49,119 @@ function resolveDeviceId(rawId) {
   return trimmed;
 }
 
-function normalizeRelay(raw) {
-  if (typeof raw !== "string") return null;
-  const val = raw.trim().toUpperCase();
-  return val === "ON" || val === "OFF" ? val : null;
+// ============================================================================
+// Security: HMAC Token Auth & In-Memory Rate Limiter
+// ============================================================================
+function getTokenSecret() {
+  return (process.env.TOKEN_SECRET || "").trim();
 }
 
-function requireDeviceKey(req, res) {
+function signAuthToken(subject) {
+  const secret = getTokenSecret();
+  if (!secret) throw new Error("TOKEN_SECRET is not configured.");
+  const payload = {
+    sub: subject,
+    iat: Date.now(),
+    exp: Date.now() + TOKEN_TTL_MS,
+  };
+  const encoded = Buffer.from(JSON.stringify(payload), "utf8").toString("base64url");
+  const sig = crypto.createHmac("sha256", secret).update(encoded).digest("base64url");
+  return `${encoded}.${sig}`;
+}
+
+function verifyAuthToken(token) {
+  const secret = getTokenSecret();
+  if (!secret || typeof token !== "string") return null;
+  const parts = token.split(".");
+  if (parts.length !== 2) return null;
+  const [encoded, sig] = parts;
+  const expectedSig = crypto.createHmac("sha256", secret).update(encoded).digest("base64url");
+
+  const sigBuf = Buffer.from(sig);
+  const expBuf = Buffer.from(expectedSig);
+  if (sigBuf.length !== expBuf.length || !crypto.timingSafeEqual(sigBuf, expBuf)) {
+    return null;
+  }
+
+  try {
+    const payload = JSON.parse(Buffer.from(encoded, "base64url").toString("utf8"));
+    if (!payload || typeof payload.exp !== "number" || Date.now() > payload.exp) {
+      return null;
+    }
+    return payload;
+  } catch {
+    return null;
+  }
+}
+
+function safeCompareSecret(a, b) {
+  const hashA = crypto.createHash("sha256").update(String(a)).digest();
+  const hashB = crypto.createHash("sha256").update(String(b)).digest();
+  return crypto.timingSafeEqual(hashA, hashB);
+}
+
+function createRateLimiter({ windowMs, maxRequests, message }) {
+  const hits = new Map();
+  return (req, res, next) => {
+    const ip = req.ip || req.socket?.remoteAddress || "unknown";
+    const now = Date.now();
+    const record = hits.get(ip);
+    if (!record || now > record.resetAt) {
+      hits.set(ip, { count: 1, resetAt: now + windowMs });
+      return next();
+    }
+    record.count += 1;
+    if (record.count > maxRequests) {
+      return res.status(429).json({ error: message });
+    }
+    return next();
+  };
+}
+
+const loginRateLimiter = createRateLimiter({
+  windowMs: 15 * 60 * 1000,
+  maxRequests: 15,
+  message: "Too many login attempts. Please try again later.",
+});
+
+const commandRateLimiter = createRateLimiter({
+  windowMs: 60 * 1000,
+  maxRequests: 30,
+  message: "Too many motor commands. Please slow down.",
+});
+
+function requireDashboardAuth(req, res, next) {
+  const auth = req.headers.authorization || "";
+  const token = auth.startsWith("Bearer ") ? auth.slice(7).trim() : "";
+  const payload = verifyAuthToken(token);
+  if (!payload) {
+    return res.status(401).json({ error: "Authentication required." });
+  }
+  req.user = payload;
+  return next();
+}
+
+function requireDeviceKey(req, res, next) {
   const expected = (process.env.DEVICE_API_KEY || "").trim();
   if (!expected) {
-    res.status(503).json({ error: "DEVICE_API_KEY is not configured on backend." });
-    return false;
+    return res.status(503).json({ error: "DEVICE_API_KEY is not configured on server." });
   }
   const provided = (req.headers["x-device-key"] || "").toString().trim();
-  if (!provided || provided !== expected) {
-    res.status(401).json({ error: "Unauthorized ESP32 device key." });
-    return false;
+  if (!provided || !safeCompareSecret(provided, expected)) {
+    return res.status(401).json({ error: "Invalid or missing X-Device-Key." });
   }
-  return true;
+  return next();
 }
 
-function requireRelaySecret(req, res) {
-  const expected = (process.env.RELAY_CONTROL_SECRET || "").trim();
-  if (!expected) return true;
-  const provided = (req.headers["x-relay-key"] || "").toString().trim();
-  if (!provided || provided !== expected) {
-    res.status(401).json({ error: "Unauthorized relay control request." });
-    return false;
-  }
-  return true;
-}
-
+// ============================================================================
+// Express App
+// ============================================================================
 const app = express();
-app.use(
-  cors({
-    origin: ALLOWED_ORIGIN === "*" ? true : ALLOWED_ORIGIN,
-    methods: ["GET", "POST", "OPTIONS"],
-    allowedHeaders: ["Content-Type", "X-Device-Key", "x-relay-key"],
-  })
-);
+app.set("trust proxy", 1);
+app.use(cors());
 app.use(express.json({ limit: "32kb" }));
 
-// Serve explicit frontend files for local dev (never expose .env or server.js)
+// Explicit static frontend routes (never expose .env or server.js)
 app.get(["/", "/index.html"], (_req, res) => {
   res.setHeader("Cache-Control", "no-store");
   res.sendFile(path.join(__dirname, "index.html"));
@@ -104,15 +175,14 @@ app.get("/app.js", (_req, res) => {
   res.sendFile(path.join(__dirname, "app.js"));
 });
 
-// Health & Diagnostics (zero credentials returned)
-app.get("/api/health", async (req, res) => {
-  const deviceId = resolveDeviceId(req.query.deviceId) || DEFAULT_DEVICE_ID;
+// ============================================================================
+// Public Health & Auth Routes
+// ============================================================================
+app.get("/api/health", async (_req, res) => {
   let redisConnected = false;
   let redisError = null;
-
   try {
-    const redis = getRedis();
-    await redis.ping();
+    await getRedis().ping();
     redisConnected = true;
   } catch (err) {
     redisError = err.message;
@@ -121,58 +191,86 @@ app.get("/api/health", async (req, res) => {
   res.json({
     backend: "online",
     redisConnected,
-    redisRegion: "Mumbai, India (ap-south-1)",
     redisError,
-    deviceId,
+    redisPrefix: REDIS_PREFIX,
     timestamp: Date.now(),
   });
 });
 
-// ============================================================================
-// ESP32 Device Endpoints
-// ============================================================================
-app.post("/api/device/telemetry", async (req, res) => {
-  if (!requireDeviceKey(req, res)) return;
+app.post("/api/auth/login", loginRateLimiter, (req, res) => {
+  const expectedPassword = (process.env.DASHBOARD_PASSWORD || "").trim();
+  if (!expectedPassword || !getTokenSecret()) {
+    return res.status(503).json({
+      error: "DASHBOARD_PASSWORD or TOKEN_SECRET is not configured on server.",
+    });
+  }
 
-  const deviceId = resolveDeviceId(req.body?.deviceId);
+  const password = typeof req.body?.password === "string" ? req.body.password : "";
+  if (!password || !safeCompareSecret(password, expectedPassword)) {
+    return res.status(401).json({ error: "Invalid dashboard password." });
+  }
+
+  const token = signAuthToken("operator");
+  return res.json({ ok: true, token });
+});
+
+app.get("/api/auth/verify", requireDashboardAuth, (_req, res) => {
+  res.json({ ok: true });
+});
+
+// ============================================================================
+// ESP32 Device Endpoints (Authenticated via X-Device-Key)
+// ============================================================================
+app.post("/api/device/telemetry", requireDeviceKey, async (req, res) => {
+  const body = req.body;
+  if (!body || typeof body !== "object") {
+    return res.status(400).json({ error: "Invalid JSON payload." });
+  }
+
+  const deviceId = resolveDeviceId(body.deviceId);
   if (!deviceId) {
-    return res.status(400).json({ error: "Invalid deviceId format." });
+    return res.status(400).json({ error: "Invalid deviceId." });
   }
 
-  const voltage =
-    req.body?.voltage !== null && req.body?.voltage !== undefined && req.body?.voltage !== ""
-      ? Number(req.body.voltage)
-      : NaN;
-  const relay = normalizeRelay(req.body?.relay);
-
-  if (!Number.isFinite(voltage) || voltage < 0 || voltage > 35) {
-    return res.status(400).json({ error: "Invalid voltage reading (expected 0–35 V)." });
+  const voltage1 = Number(body.voltage1);
+  const voltage2 = Number(body.voltage2);
+  if (
+    body.voltage1 === null ||
+    body.voltage1 === undefined ||
+    body.voltage2 === null ||
+    body.voltage2 === undefined ||
+    !Number.isFinite(voltage1) ||
+    !Number.isFinite(voltage2) ||
+    voltage1 < 0 ||
+    voltage1 > 50 ||
+    voltage2 < 0 ||
+    voltage2 > 50
+  ) {
+    return res.status(400).json({ error: "Invalid voltage1 or voltage2 reading." });
   }
-  if (!relay) {
-    return res.status(400).json({ error: "Invalid relay state (expected ON or OFF)." });
+
+  const boolFields = ["safe1", "safe2", "r1", "r2", "r3", "r4", "motor1", "motor2", "wifiConnected"];
+  for (const field of boolFields) {
+    if (typeof body[field] !== "boolean") {
+      return res.status(400).json({ error: `Field '${field}' must be a boolean.` });
+    }
   }
 
   const nowMs = Date.now();
-  const rssi =
-    req.body?.rssi !== undefined && req.body?.rssi !== null && Number.isFinite(Number(req.body.rssi))
-      ? Number(req.body.rssi)
-      : null;
-  const uptime =
-    req.body?.uptime !== undefined &&
-    req.body?.uptime !== null &&
-    Number.isFinite(Number(req.body.uptime)) &&
-    Number(req.body.uptime) >= 0
-      ? Math.floor(Number(req.body.uptime))
-      : null;
-
   const telemetry = {
     deviceId,
-    voltage: Number(voltage.toFixed(2)),
-    relay,
-    wifi: typeof req.body?.wifi === "string" && req.body.wifi.trim() ? req.body.wifi.trim() : "Connected",
-    ip: typeof req.body?.ip === "string" && req.body.ip.trim() ? req.body.ip.trim() : "N/A",
-    rssi,
-    uptime,
+    voltage1: Number(voltage1.toFixed(2)),
+    voltage2: Number(voltage2.toFixed(2)),
+    safe1: body.safe1,
+    safe2: body.safe2,
+    r1: body.r1,
+    r2: body.r2,
+    r3: body.r3,
+    r4: body.r4,
+    motor1: body.motor1,
+    motor2: body.motor2,
+    wifiConnected: body.wifiConnected,
+    uptime: Number.isFinite(Number(body.uptime)) ? Math.floor(Number(body.uptime)) : null,
     updatedAt: nowMs,
   };
 
@@ -180,52 +278,33 @@ app.post("/api/device/telemetry", async (req, res) => {
     const redis = getRedis();
     const k = keysFor(deviceId);
     const pipeline = redis.pipeline();
-
-    pipeline.set(k.telemetry, telemetry, { ex: 120 });
-    pipeline.set(k.voltage, telemetry.voltage, { ex: 120 });
-    pipeline.set(k.relay, telemetry.relay, { ex: 120 });
-    pipeline.set(k.status, "online", { ex: 120 });
-    pipeline.set(k.lastSeen, new Date(nowMs).toISOString(), { ex: 3600 });
-    if (rssi !== null) {
-      pipeline.set(k.rssi, rssi, { ex: 120 });
-    }
-    pipeline.lpush(k.history, { ts: nowMs, voltage: telemetry.voltage, relay: telemetry.relay });
+    pipeline.set(k.telemetry, telemetry, { ex: TELEMETRY_TTL_SEC });
+    pipeline.lpush(k.history, { ts: nowMs, voltage1: telemetry.voltage1, voltage2: telemetry.voltage2 });
     pipeline.ltrim(k.history, 0, 59);
-    pipeline.get(k.desiredRelay);
+    pipeline.expire(k.history, TELEMETRY_TTL_SEC);
+    await pipeline.exec();
 
-    const results = await pipeline.exec();
-    const desired = normalizeRelay(results[results.length - 1]);
-
-    return res.status(200).json({
-      ok: true,
-      deviceId,
-      voltage: telemetry.voltage,
-      relay: telemetry.relay,
-      desiredRelay: desired || "NONE",
-      updatedAt: nowMs,
-    });
+    return res.status(200).json({ ok: true, deviceId, updatedAt: nowMs });
   } catch (err) {
     return res.status(500).json({ error: err.message });
   }
 });
 
-app.get("/api/device/command", async (req, res) => {
-  if (!requireDeviceKey(req, res)) return;
-
+app.get("/api/device/command", requireDeviceKey, async (req, res) => {
   const deviceId = resolveDeviceId(req.query.deviceId);
   if (!deviceId) {
-    return res.status(400).json({ error: "Invalid deviceId format." });
+    return res.status(400).json({ error: "Invalid deviceId." });
   }
 
   try {
     const redis = getRedis();
     const k = keysFor(deviceId);
-    const desired = normalizeRelay(await redis.get(k.desiredRelay));
+    const raw = await redis.get(k.commands);
+    const parsed = raw && typeof raw === "string" ? JSON.parse(raw) : raw;
 
     return res.status(200).json({
-      ok: true,
-      deviceId,
-      state: desired || "NONE",
+      motor1: Boolean(parsed?.motor1),
+      motor2: Boolean(parsed?.motor2),
     });
   } catch (err) {
     return res.status(500).json({ error: err.message });
@@ -233,120 +312,105 @@ app.get("/api/device/command", async (req, res) => {
 });
 
 // ============================================================================
-// Dashboard Frontend Endpoints
+// Dashboard Protected Endpoints (Authenticated via Bearer Token)
 // ============================================================================
-app.get("/api/data", async (req, res) => {
+app.get("/api/telemetry", requireDashboardAuth, async (req, res) => {
   const deviceId = resolveDeviceId(req.query.deviceId);
   if (!deviceId) {
-    return res.status(400).json({ error: "Invalid deviceId format." });
+    return res.status(400).json({ error: "Invalid deviceId." });
   }
 
   try {
     const redis = getRedis();
     const k = keysFor(deviceId);
-    const [rawTelemetry, rawHistory] = await Promise.all([
+    const [rawTelemetry, rawCommands, rawHistory] = await Promise.all([
       redis.get(k.telemetry),
+      redis.get(k.commands),
       redis.lrange(k.history, 0, 59),
     ]);
 
-    if (!rawTelemetry) {
-      return res.status(503).json({
-        online: false,
-        deviceId,
-        error: `No telemetry found in Redis for '${deviceId}'.`,
-      });
-    }
+    const telemetry = rawTelemetry
+      ? typeof rawTelemetry === "string"
+        ? JSON.parse(rawTelemetry)
+        : rawTelemetry
+      : null;
 
-    const parsed = typeof rawTelemetry === "string" ? JSON.parse(rawTelemetry) : rawTelemetry;
-    if (!parsed.updatedAt || Date.now() - parsed.updatedAt > STALE_AFTER_MS) {
-      return res.status(503).json({
-        online: false,
-        deviceId,
-        lastSeenAt: parsed.updatedAt || null,
-        error: `ESP32 '${deviceId}' is offline (last update > 15s ago).`,
-      });
-    }
+    const commands = rawCommands
+      ? typeof rawCommands === "string"
+        ? JSON.parse(rawCommands)
+        : rawCommands
+      : { motor1: false, motor2: false, requestedAt: null };
 
     const history = Array.isArray(rawHistory)
-      ? rawHistory
-          .map((item) => (typeof item === "string" ? JSON.parse(item) : item))
-          .reverse()
+      ? rawHistory.map((item) => (typeof item === "string" ? JSON.parse(item) : item)).reverse()
       : [];
 
+    const ageMs = telemetry?.updatedAt ? Date.now() - telemetry.updatedAt : null;
+    const online = ageMs !== null && ageMs <= STALE_AFTER_MS;
+
     return res.status(200).json({
-      online: true,
-      deviceId: parsed.deviceId,
-      voltage: parsed.voltage,
-      relay: parsed.relay,
-      wifi: parsed.wifi,
-      ip: parsed.ip,
-      rssi: parsed.rssi,
-      uptime: parsed.uptime,
-      updatedAt: parsed.updatedAt,
+      deviceId,
+      online,
+      telemetryAgeMs: ageMs,
+      telemetry: online ? telemetry : null,
+      lastSeenAt: telemetry?.updatedAt || null,
+      commands: {
+        motor1: Boolean(commands.motor1),
+        motor2: Boolean(commands.motor2),
+        requestedAt: commands.requestedAt || null,
+      },
       history,
+      redisConnected: true,
+      serverTime: Date.now(),
     });
   } catch (err) {
-    return res.status(500).json({ online: false, error: err.message });
+    return res.status(500).json({
+      deviceId,
+      online: false,
+      redisConnected: false,
+      error: err.message,
+    });
   }
 });
 
-async function handleDashboardRelay(req, res) {
-  if (!requireRelaySecret(req, res)) return;
-
-  const rawState = req.method === "POST" ? req.body?.state : req.query.state;
-  const rawDevice = req.method === "POST" ? req.body?.deviceId : req.query.deviceId;
-
-  const state = normalizeRelay(rawState);
-  const deviceId = resolveDeviceId(rawDevice);
+app.post("/api/command", requireDashboardAuth, commandRateLimiter, async (req, res) => {
+  const deviceId = resolveDeviceId(req.body?.deviceId);
+  const motor = Number(req.body?.motor);
+  const state = req.body?.state;
 
   if (!deviceId) {
-    return res.status(400).json({ error: "Invalid deviceId format." });
+    return res.status(400).json({ error: "Invalid deviceId." });
   }
-  if (!state) {
-    return res.status(400).json({ error: "Invalid relay state. Use 'ON' or 'OFF'." });
+  if (motor !== 1 && motor !== 2) {
+    return res.status(400).json({ error: "Motor must be 1 or 2." });
+  }
+  if (typeof state !== "boolean") {
+    return res.status(400).json({ error: "State must be a boolean." });
   }
 
   try {
     const redis = getRedis();
     const k = keysFor(deviceId);
+    const rawCmd = await redis.get(k.commands);
+    const current = rawCmd
+      ? typeof rawCmd === "string"
+        ? JSON.parse(rawCmd)
+        : rawCmd
+      : { motor1: false, motor2: false };
 
-    const existing = await redis.get(k.telemetry);
-    const parsedExisting = typeof existing === "string" ? JSON.parse(existing) : existing;
-    if (!parsedExisting || !parsedExisting.updatedAt || Date.now() - parsedExisting.updatedAt > STALE_AFTER_MS) {
-      return res.status(503).json({ error: `ESP32 '${deviceId}' is currently offline.` });
-    }
+    const updated = {
+      motor1: motor === 1 ? state : Boolean(current.motor1),
+      motor2: motor === 2 ? state : Boolean(current.motor2),
+      requestedAt: Date.now(),
+    };
 
-    await redis.set(k.desiredRelay, state, { ex: 60 });
-
-    const deadline = Date.now() + RELAY_ACK_TIMEOUT_MS;
-    while (Date.now() < deadline) {
-      const latestRaw = await redis.get(k.telemetry);
-      if (latestRaw) {
-        const latest = typeof latestRaw === "string" ? JSON.parse(latestRaw) : latestRaw;
-        if (latest.relay === state && Date.now() - latest.updatedAt < 10000) {
-          return res.status(200).json({
-            confirmed: true,
-            deviceId: latest.deviceId,
-            voltage: latest.voltage,
-            relay: latest.relay,
-            updatedAt: latest.updatedAt,
-          });
-        }
-      }
-      await new Promise((resolve) => setTimeout(resolve, 400));
-    }
-
-    return res.status(504).json({
-      error: "Relay command queued in Redis, waiting for ESP32 confirmation.",
-    });
+    await redis.set(k.commands, updated, { ex: TELEMETRY_TTL_SEC });
+    return res.status(200).json({ ok: true, deviceId, commands: updated });
   } catch (err) {
     return res.status(500).json({ error: err.message });
   }
-}
+});
 
-app.post("/api/relay", handleDashboardRelay);
-app.get("/api/relay", handleDashboardRelay);
-
-app.listen(PORT, () => {
-  console.log(`[HelioPulse Backend] Running on port ${PORT} (Device: ${DEFAULT_DEVICE_ID})`);
+app.listen(PORT, HOST, () => {
+  console.log(`[Dual Line Monitoring] Server listening on http://${HOST}:${PORT}`);
 });

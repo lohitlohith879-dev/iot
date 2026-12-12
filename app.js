@@ -1,661 +1,534 @@
 (() => {
   "use strict";
 
-  const STORAGE_KEY_SETTINGS = "heliopulse_cloud_settings_v1";
-  const MAX_HISTORY_POINTS = 60;
+  const TOKEN_KEY = "dual_line_auth_token";
+  const SETTINGS_KEY = "dual_line_settings_v1";
+  const GAUGE_CIRCUMFERENCE = 2 * Math.PI * 64;
   const MAX_VOLTAGE_SCALE = 25;
-  const FETCH_TIMEOUT_MS = 6500;
-
-  function getDefaultBackendUrl() {
-    const host = window.location.hostname;
-    if (host === "localhost" || host === "127.0.0.1") {
-      return window.location.origin;
-    }
-    // On Vercel production, default to same-origin only if rewritten or user-configured Render URL
-    return "";
-  }
+  const MIN_SAFE_VOLTAGE = 12.0;
 
   function loadSettings() {
-    const defaults = {
-      backendUrl: getDefaultBackendUrl(),
-      deviceId: "HELIOPULSE_ESP32_01",
-      refreshIntervalSec: 2,
-    };
     try {
-      const raw = localStorage.getItem(STORAGE_KEY_SETTINGS);
-      if (!raw) return defaults;
-      const parsed = JSON.parse(raw);
+      const parsed = JSON.parse(localStorage.getItem(SETTINGS_KEY) || "{}");
       return {
-        backendUrl:
-          typeof parsed.backendUrl === "string" && parsed.backendUrl.trim()
-            ? parsed.backendUrl.trim().replace(/\/+$/, "")
-            : defaults.backendUrl,
-        deviceId:
-          typeof parsed.deviceId === "string" && parsed.deviceId.trim()
-            ? parsed.deviceId.trim()
-            : defaults.deviceId,
-        refreshIntervalSec:
-          Number.isInteger(parsed.refreshIntervalSec) &&
-            parsed.refreshIntervalSec >= 1 &&
-            parsed.refreshIntervalSec <= 60
-            ? parsed.refreshIntervalSec
-            : defaults.refreshIntervalSec,
+        deviceId: typeof parsed.deviceId === "string" && parsed.deviceId.trim()
+          ? parsed.deviceId.trim()
+          : "esp32-dual-line-01",
+        pollSec: Number.isInteger(parsed.pollSec) && parsed.pollSec >= 2 && parsed.pollSec <= 30
+          ? parsed.pollSec
+          : 2,
       };
     } catch {
-      return defaults;
+      return { deviceId: "esp32-dual-line-01", pollSec: 2 };
     }
-  }
-
-  function saveSettings(settings) {
-    localStorage.setItem(STORAGE_KEY_SETTINGS, JSON.stringify(settings));
   }
 
   const state = {
+    token: sessionStorage.getItem(TOKEN_KEY) || "",
     settings: loadSettings(),
-    backendOnline: false,
-    redisConnected: false,
-    esp32Online: false,
-    relayState: null,
-    relayPending: false,
-    voltage: null,
-    minVoltage: null,
-    maxVoltage: null,
-    sumVoltage: 0,
-    totalReadings: 0,
-    lastUpdate: null,
-    lastPlottedTs: null,
-    historyLabels: [],
-    historyValues: [],
-    pollTimerId: null,
+    pollTimer: null,
     pollInFlight: false,
-    activeRequests: 0,
+    chartPaused: false,
+    chart: null,
+    pendingConfirm: null,
+    prevAlertState: {},
   };
 
   const el = {
+    loginOverlay: document.getElementById("loginOverlay"),
+    loginForm: document.getElementById("loginForm"),
+    loginPasswordInput: document.getElementById("loginPasswordInput"),
+    loginError: document.getElementById("loginError"),
+    logoutBtn: document.getElementById("logoutBtn"),
+
+    confirmModal: document.getElementById("confirmModal"),
+    confirmMessage: document.getElementById("confirmMessage"),
+    confirmCancelBtn: document.getElementById("confirmCancelBtn"),
+    confirmProceedBtn: document.getElementById("confirmProceedBtn"),
+
     sidebar: document.getElementById("sidebar"),
     sidebarBackdrop: document.getElementById("sidebarBackdrop"),
     openSidebarBtn: document.getElementById("openSidebarBtn"),
     closeSidebarBtn: document.getElementById("closeSidebarBtn"),
     navLinks: document.querySelectorAll(".nav-link"),
+    sidebarDeviceId: document.getElementById("sidebarDeviceId"),
 
-    connectionSettingsForm: document.getElementById("connectionSettingsForm"),
-    backendUrlInput: document.getElementById("backendUrlInput"),
+    livePollDot: document.getElementById("livePollDot"),
+    livePollText: document.getElementById("livePollText"),
+    headerEspDot: document.getElementById("headerEspDot"),
+    headerEspBadge: document.getElementById("headerEspBadge"),
+    headerClockDate: document.getElementById("headerClockDate"),
+    headerClockTime: document.getElementById("headerClockTime"),
+    headerLastSync: document.getElementById("headerLastSync"),
+
+    ovV1: document.getElementById("ovV1"),
+    ovV2: document.getElementById("ovV2"),
+    ovS1: document.getElementById("ovS1"),
+    ovS2: document.getElementById("ovS2"),
+    ovActiveMotors: document.getElementById("ovActiveMotors"),
+    ovMotorsSub: document.getElementById("ovMotorsSub"),
+    ovHealthyLines: document.getElementById("ovHealthyLines"),
+    ovEspStatus: document.getElementById("ovEspStatus"),
+    ovOverallCond: document.getElementById("ovOverallCond"),
+
+    l1Badge: document.getElementById("l1Badge"),
+    l1GaugeArc: document.getElementById("l1GaugeArc"),
+    l1Voltage: document.getElementById("l1Voltage"),
+    l1R1: document.getElementById("l1R1"),
+    l1R2: document.getElementById("l1R2"),
+    l1Motor1: document.getElementById("l1Motor1"),
+    l1Updated: document.getElementById("l1Updated"),
+
+    l2Badge: document.getElementById("l2Badge"),
+    l2GaugeArc: document.getElementById("l2GaugeArc"),
+    l2Voltage: document.getElementById("l2Voltage"),
+    l2R3: document.getElementById("l2R3"),
+    l2R4: document.getElementById("l2R4"),
+    l2Motor2: document.getElementById("l2Motor2"),
+    l2Updated: document.getElementById("l2Updated"),
+
+    cmdPendingBadge: document.getElementById("cmdPendingBadge"),
+    m1ActualBadge: document.getElementById("m1ActualBadge"),
+    m1Requested: document.getElementById("m1Requested"),
+    m1Actual: document.getElementById("m1Actual"),
+    m1ProtectionWarn: document.getElementById("m1ProtectionWarn"),
+    m1OnBtn: document.getElementById("m1OnBtn"),
+    m1OffBtn: document.getElementById("m1OffBtn"),
+
+    m2ActualBadge: document.getElementById("m2ActualBadge"),
+    m2Requested: document.getElementById("m2Requested"),
+    m2Actual: document.getElementById("m2Actual"),
+    m2ProtectionWarn: document.getElementById("m2ProtectionWarn"),
+    m2OnBtn: document.getElementById("m2OnBtn"),
+    m2OffBtn: document.getElementById("m2OffBtn"),
+    motorConfirmMsg: document.getElementById("motorConfirmMsg"),
+
+    r1State: document.getElementById("r1State"),
+    r2State: document.getElementById("r2State"),
+    r3State: document.getElementById("r3State"),
+    r4State: document.getElementById("r4State"),
+
+    dualVoltageChart: document.getElementById("dualVoltageChart"),
+    pauseChartBtn: document.getElementById("pauseChartBtn"),
+
+    sysDeviceId: document.getElementById("sysDeviceId"),
+    sysWifi: document.getElementById("sysWifi"),
+    sysBackend: document.getElementById("sysBackend"),
+    sysRedis: document.getElementById("sysRedis"),
+    sysLastTelemetry: document.getElementById("sysLastTelemetry"),
+    sysAge: document.getElementById("sysAge"),
+    sysUptime: document.getElementById("sysUptime"),
+    sysOnline: document.getElementById("sysOnline"),
+
+    alertsFeed: document.getElementById("alertsFeed"),
+    clearAlertsBtn: document.getElementById("clearAlertsBtn"),
+
+    settingsForm: document.getElementById("settingsForm"),
     deviceIdInput: document.getElementById("deviceIdInput"),
-    refreshIntervalInput: document.getElementById("refreshIntervalInput"),
-    settingsFeedback: document.getElementById("settingsFeedback"),
-    sidebarPollingRate: document.getElementById("sidebarPollingRate"),
-    sidebarBufferCount: document.getElementById("sidebarBufferCount"),
-
-    apiLoadingIndicator: document.getElementById("apiLoadingIndicator"),
-    apiLoadingText: document.getElementById("apiLoadingText"),
-    headerStatusDot: document.getElementById("headerStatusDot"),
-    headerConnectionText: document.getElementById("headerConnectionText"),
-    headerLastUpdate: document.getElementById("headerLastUpdate"),
-
-    alertBanner: document.getElementById("alertBanner"),
-    alertMessage: document.getElementById("alertMessage"),
-    retryConnectionBtn: document.getElementById("retryConnectionBtn"),
-
-    voltageLiveBadge: document.getElementById("voltageLiveBadge"),
-    voltageLiveText: document.getElementById("voltageLiveText"),
-    voltageGaugeArc: document.getElementById("voltageGaugeArc"),
-    voltageValue: document.getElementById("voltageValue"),
-    voltageTier: document.getElementById("voltageTier"),
-    voltagePercentLabel: document.getElementById("voltagePercentLabel"),
-    voltageProgressBar: document.getElementById("voltageProgressBar"),
-    voltageBarFill: document.getElementById("voltageBarFill"),
-    minVoltage: document.getElementById("minVoltage"),
-    cardAvgVoltage: document.getElementById("cardAvgVoltage"),
-    maxVoltage: document.getElementById("maxVoltage"),
-    totalReadingsCount: document.getElementById("totalReadingsCount"),
-    resetStatsBtn: document.getElementById("resetStatsBtn"),
-
-    relayConnPill: document.getElementById("relayConnPill"),
-    relayStatusCard: document.getElementById("relayStatusCard"),
-    relayStateBadge: document.getElementById("relayStateBadge"),
-    relayStateDesc: document.getElementById("relayStateDesc"),
-    relayOnBtn: document.getElementById("relayOnBtn"),
-    relayOffBtn: document.getElementById("relayOffBtn"),
-    relayNotification: document.getElementById("relayNotification"),
-    relayLastEndpoint: document.getElementById("relayLastEndpoint"),
-
-    graphSubtitle: document.getElementById("graphSubtitle"),
-    avgVoltage: document.getElementById("avgVoltage"),
-    windowCount: document.getElementById("windowCount"),
-    clearGraphBtn: document.getElementById("clearGraphBtn"),
-    voltageChartCanvas: document.getElementById("voltageChart"),
-
-    deviceConnBadge: document.getElementById("deviceConnBadge"),
-    cardDeviceName: document.getElementById("cardDeviceName"),
-    cardDeviceIp: document.getElementById("cardDeviceIp"),
-    cardDeviceUptime: document.getElementById("cardDeviceUptime"),
-    cardLastUpdate: document.getElementById("cardLastUpdate"),
-
-    rssiBars: document.getElementById("rssiBars"),
-    cardWifiDot: document.getElementById("cardWifiDot"),
-    cardWifiStatus: document.getElementById("cardWifiStatus"),
-    cardWifiRssi: document.getElementById("cardWifiRssi"),
-    cardWifiQuality: document.getElementById("cardWifiQuality"),
-    cardRedisStatus: document.getElementById("cardRedisStatus"),
-
-    sysBackendDot: document.getElementById("sysBackendDot"),
-    sysBackendStatus: document.getElementById("sysBackendStatus"),
-    sysRedisStatus: document.getElementById("sysRedisStatus"),
-    sysBaseUrl: document.getElementById("sysBaseUrl"),
-    sysWifiDot: document.getElementById("sysWifiDot"),
-    sysWifiStatus: document.getElementById("sysWifiStatus"),
-    sysLastUpdate: document.getElementById("sysLastUpdate"),
-    sysRelayStatus: document.getElementById("sysRelayStatus"),
+    pollIntervalInput: document.getElementById("pollIntervalInput"),
   };
 
-  const GAUGE_CIRCUMFERENCE = 2 * Math.PI * 74;
-  let voltageChart = null;
-  let relayNoticeTimer = null;
-
   function formatTime(ms) {
-    if (!ms) return "N/A";
-    return new Date(ms).toLocaleTimeString([], {
-      hour12: false,
-      hour: "2-digit",
-      minute: "2-digit",
-      second: "2-digit",
-    });
+    if (!ms) return "--";
+    return new Date(ms).toLocaleTimeString([], { hour12: false });
   }
 
-  function formatUptime(sec) {
-    if (sec === null || sec === undefined || !Number.isFinite(sec)) return "N/A";
-    const s = Math.floor(sec);
-    const h = Math.floor(s / 3600);
-    const m = Math.floor((s % 3600) / 60);
-    const rem = s % 60;
-    if (h > 0) return `${h}h ${String(m).padStart(2, "0")}m ${String(rem).padStart(2, "0")}s`;
-    if (m > 0) return `${m}m ${String(rem).padStart(2, "0")}s`;
-    return `${rem}s`;
-  }
+  function pushAlert(key, text, level = "info") {
+    if (key && state.prevAlertState[key] === text) return;
+    if (key) state.prevAlertState[key] = text;
 
-  function getRssiMeta(rssi) {
-    if (rssi === null || rssi === undefined || !Number.isFinite(rssi)) {
-      return { text: "N/A", quality: "N/A", bars: 0, tierClass: "" };
+    const li = document.createElement("li");
+    li.className = `alert-item ${level}`;
+    li.textContent = `[${formatTime(Date.now())}] ${text}`;
+    el.alertsFeed.prepend(li);
+    while (el.alertsFeed.children.length > 25) {
+      el.alertsFeed.removeChild(el.alertsFeed.lastChild);
     }
-    if (rssi >= -55) return { text: `${rssi} dBm`, quality: "Excellent", bars: 4, tierClass: "good" };
-    if (rssi >= -67) return { text: `${rssi} dBm`, quality: "Good", bars: 3, tierClass: "good" };
-    if (rssi >= -78) return { text: `${rssi} dBm`, quality: "Fair", bars: 2, tierClass: "fair" };
-    return { text: `${rssi} dBm`, quality: "Weak", bars: 1, tierClass: "weak" };
   }
 
-  function beginLoading(label) {
-    state.activeRequests += 1;
-    el.apiLoadingText.textContent = label || "Syncing...";
-    el.apiLoadingIndicator.classList.remove("hidden");
-  }
-
-  function endLoading() {
-    state.activeRequests = Math.max(0, state.activeRequests - 1);
-    if (state.activeRequests === 0) el.apiLoadingIndicator.classList.add("hidden");
-  }
-
-  function showRelayNotification(message, type) {
-    if (relayNoticeTimer) clearTimeout(relayNoticeTimer);
-    el.relayNotification.textContent = message;
-    el.relayNotification.className = `relay-notification ${type}`;
-    el.relayNotification.classList.remove("hidden");
-    relayNoticeTimer = setTimeout(() => {
-      el.relayNotification.classList.add("hidden");
-    }, 5000);
-  }
-
-  async function fetchJson(url, options = {}) {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
-    try {
-      const response = await fetch(url, {
-        ...options,
-        cache: "no-store",
-        signal: controller.signal,
-      });
-      const body = await response.json().catch(() => ({}));
-      if (!response.ok) {
-        const err = new Error(body.error || `HTTP ${response.status}`);
-        err.status = response.status;
-        err.body = body;
-        throw err;
-      }
-      return body;
-    } finally {
-      clearTimeout(timer);
+  async function apiFetch(path, options = {}) {
+    const headers = { ...(options.headers || {}) };
+    if (state.token) {
+      headers.Authorization = `Bearer ${state.token}`;
     }
+    const res = await fetch(path, { ...options, headers, cache: "no-store" });
+    const data = await res.json().catch(() => ({}));
+    if (res.status === 401 && path !== "/api/auth/login") {
+      handleLogout();
+      throw new Error("Session expired. Please sign in again.");
+    }
+    if (!res.ok) {
+      throw new Error(data.error || `HTTP ${res.status}`);
+    }
+    return data;
+  }
+
+  function handleLogout() {
+    state.token = "";
+    sessionStorage.removeItem(TOKEN_KEY);
+    if (state.pollTimer) clearInterval(state.pollTimer);
+    el.loginOverlay.classList.remove("hidden");
   }
 
   function initChart() {
     if (typeof Chart === "undefined") return;
-    const ctx = el.voltageChartCanvas.getContext("2d");
-    const gradient = ctx.createLinearGradient(0, 0, 0, 300);
-    gradient.addColorStop(0, "rgba(56, 189, 248, 0.35)");
-    gradient.addColorStop(0.55, "rgba(34, 197, 94, 0.14)");
-    gradient.addColorStop(1, "rgba(15, 23, 42, 0)");
-
-    voltageChart = new Chart(ctx, {
+    state.chart = new Chart(el.dualVoltageChart.getContext("2d"), {
       type: "line",
       data: {
-        labels: state.historyLabels,
+        labels: [],
         datasets: [
           {
-            label: "Solar Voltage (V)",
-            data: state.historyValues,
-            borderColor: "#38bdf8",
-            backgroundColor: gradient,
-            borderWidth: 2.5,
-            pointRadius: 2.5,
-            pointHoverRadius: 6,
-            pointBackgroundColor: "#facc15",
-            fill: true,
-            tension: 0.3,
+            label: "Line 1 Voltage (V)",
+            data: [],
+            borderColor: "#3b82f6",
+            backgroundColor: "rgba(59, 130, 246, 0.12)",
+            borderWidth: 2.2,
+            pointRadius: 1.5,
+            tension: 0.25,
+          },
+          {
+            label: "Line 2 Voltage (V)",
+            data: [],
+            borderColor: "#06b6d4",
+            backgroundColor: "rgba(6, 182, 212, 0.12)",
+            borderWidth: 2.2,
+            pointRadius: 1.5,
+            tension: 0.25,
+          },
+          {
+            label: "12V Safety Threshold",
+            data: [],
+            borderColor: "#ef4444",
+            borderDash: [6, 5],
+            borderWidth: 1.5,
+            pointRadius: 0,
           },
         ],
       },
       options: {
         responsive: true,
         maintainAspectRatio: false,
-        animation: { duration: 240 },
-        interaction: { mode: "index", intersect: false },
+        animation: { duration: 180 },
         plugins: {
-          legend: { display: false },
-          tooltip: {
-            backgroundColor: "rgba(15, 23, 42, 0.95)",
-            borderColor: "rgba(56, 189, 248, 0.45)",
-            borderWidth: 1,
-            callbacks: {
-              label: (item) => `Voltage: ${Number(item.parsed.y).toFixed(2)} V`,
-            },
-          },
+          legend: { labels: { color: "#cbd5e1", font: { size: 11 } } },
         },
         scales: {
-          x: {
-            grid: { color: "rgba(148, 163, 184, 0.1)" },
-            ticks: { color: "#94a3b8", maxTicksLimit: 8, font: { family: "JetBrains Mono", size: 11 } },
-          },
-          y: {
-            min: 0,
-            suggestedMax: 22,
-            grid: { color: "rgba(148, 163, 184, 0.12)" },
-            ticks: { color: "#94a3b8", callback: (v) => `${v} V`, font: { family: "JetBrains Mono", size: 11 } },
-          },
+          x: { grid: { color: "rgba(148,163,184,0.08)" }, ticks: { color: "#94a3b8", maxTicksLimit: 8 } },
+          y: { min: 0, suggestedMax: 20, grid: { color: "rgba(148,163,184,0.1)" }, ticks: { color: "#94a3b8", callback: (v) => `${v} V` } },
         },
       },
     });
   }
 
-  function pushGraphPoint(timeLabel, voltage) {
-    state.historyLabels.push(timeLabel);
-    state.historyValues.push(Number(voltage.toFixed(2)));
-    if (state.historyLabels.length > MAX_HISTORY_POINTS) {
-      state.historyLabels.shift();
-      state.historyValues.shift();
+  function updateGauge(arcEl, volts) {
+    if (volts === null || volts === undefined) {
+      arcEl.style.strokeDashoffset = GAUGE_CIRCUMFERENCE.toFixed(2);
+      return;
     }
-    const count = state.historyValues.length;
-    el.windowCount.textContent = `${count} / ${MAX_HISTORY_POINTS}`;
-    el.sidebarBufferCount.textContent = `${count} / ${MAX_HISTORY_POINTS}`;
-    if (count > 0) {
-      const avg = state.historyValues.reduce((a, b) => a + b, 0) / count;
-      el.avgVoltage.textContent = `${avg.toFixed(2)} V`;
+    const ratio = Math.max(0, Math.min(1, volts / MAX_VOLTAGE_SCALE));
+    arcEl.style.strokeDashoffset = (GAUGE_CIRCUMFERENCE * (1 - ratio)).toFixed(2);
+  }
+
+  function renderRelayPill(pillEl, val, online) {
+    if (!online || typeof val !== "boolean") {
+      pillEl.textContent = "--";
+      pillEl.className = "relay-pill neutral";
+      return;
+    }
+    pillEl.textContent = val ? "ON" : "OFF";
+    pillEl.className = `relay-pill ${val ? "on" : "off"}`;
+  }
+
+  function renderTelemetry(data) {
+    const online = Boolean(data.online && data.telemetry);
+    const t = data.telemetry;
+    const cmd = data.commands || { motor1: false, motor2: false };
+
+    el.livePollDot.className = `status-dot ${online ? "online" : "offline"}`;
+    el.headerEspDot.className = `status-dot ${online ? "online" : "offline"}`;
+    el.headerEspBadge.textContent = online ? "Online" : "Offline";
+    el.ovEspStatus.textContent = online ? "Online" : "Offline";
+    el.sysOnline.textContent = online ? "Online" : "Offline";
+    el.sysBackend.textContent = "Online";
+    el.sysRedis.textContent = data.redisConnected ? "Connected" : "Error";
+    el.sysDeviceId.textContent = data.deviceId;
+    el.sidebarDeviceId.textContent = data.deviceId;
+    el.headerLastSync.textContent = formatTime(data.serverTime);
+    el.sysLastTelemetry.textContent = formatTime(data.lastSeenAt);
+    el.sysAge.textContent = data.telemetryAgeMs !== null ? `${Math.round(data.telemetryAgeMs / 1000)}s` : "--";
+
+    if (!online) {
+      pushAlert("esp-status", `ESP32 '${data.deviceId}' is offline (>15s no telemetry).`, "fault");
+      el.ovV1.textContent = "--";
+      el.ovV2.textContent = "--";
+      el.ovS1.textContent = "--";
+      el.ovS1.className = "status-badge neutral";
+      el.ovS2.textContent = "--";
+      el.ovS2.className = "status-badge neutral";
+      el.ovActiveMotors.textContent = "--";
+      el.ovHealthyLines.textContent = "--";
+      el.ovOverallCond.textContent = "System Condition: Offline";
+
+      el.l1Voltage.textContent = "--";
+      el.l2Voltage.textContent = "--";
+      updateGauge(el.l1GaugeArc, null);
+      updateGauge(el.l2GaugeArc, null);
+      el.l1Badge.textContent = "--";
+      el.l1Badge.className = "status-badge neutral";
+      el.l2Badge.textContent = "--";
+      el.l2Badge.className = "status-badge neutral";
+
+      el.l1R1.textContent = "--";
+      el.l1R2.textContent = "--";
+      el.l1Motor1.textContent = "--";
+      el.l2R3.textContent = "--";
+      el.l2R4.textContent = "--";
+      el.l2Motor2.textContent = "--";
+      el.l1Updated.textContent = "--";
+      el.l2Updated.textContent = "--";
+      el.sysWifi.textContent = "Disconnected";
+      el.sysUptime.textContent = "--";
+
+      renderRelayPill(el.r1State, null, false);
+      renderRelayPill(el.r2State, null, false);
+      renderRelayPill(el.r3State, null, false);
+      renderRelayPill(el.r4State, null, false);
     } else {
-      el.avgVoltage.textContent = "N/A";
-    }
-    if (voltageChart) voltageChart.update();
-  }
+      pushAlert("esp-status", `ESP32 '${data.deviceId}' online.`, "success");
 
-  function hydrateHistory(historyArr) {
-    if (!Array.isArray(historyArr) || state.historyValues.length > 0 || historyArr.length === 0) {
-      return;
-    }
-    for (const item of historyArr.slice(-MAX_HISTORY_POINTS)) {
-      if (typeof item.voltage === "number") {
-        state.historyLabels.push(formatTime(item.ts));
-        state.historyValues.push(Number(item.voltage.toFixed(2)));
-      }
-    }
-    const count = state.historyValues.length;
-    el.windowCount.textContent = `${count} / ${MAX_HISTORY_POINTS}`;
-    el.sidebarBufferCount.textContent = `${count} / ${MAX_HISTORY_POINTS}`;
-    if (count > 0) {
-      const avg = state.historyValues.reduce((a, b) => a + b, 0) / count;
-      el.avgVoltage.textContent = `${avg.toFixed(2)} V`;
-    }
-    if (voltageChart) voltageChart.update();
-  }
+      el.ovV1.textContent = t.voltage1.toFixed(2);
+      el.ovV2.textContent = t.voltage2.toFixed(2);
+      el.ovS1.textContent = t.safe1 ? "SAFE" : "FAULT";
+      el.ovS1.className = `status-badge ${t.safe1 ? "safe" : "fault"}`;
+      el.ovS2.textContent = t.safe2 ? "SAFE" : "FAULT";
+      el.ovS2.className = `status-badge ${t.safe2 ? "safe" : "fault"}`;
 
-  function renderVoltage(voltage) {
-    const clamped = Math.max(0, Math.min(MAX_VOLTAGE_SCALE, voltage));
-    const ratio = clamped / MAX_VOLTAGE_SCALE;
-    const pct = Math.round(ratio * 100);
-    const dashOffset = GAUGE_CIRCUMFERENCE * (1 - ratio);
+      const activeMotors = (t.motor1 ? 1 : 0) + (t.motor2 ? 1 : 0);
+      const healthyLines = (t.safe1 ? 1 : 0) + (t.safe2 ? 1 : 0);
+      el.ovActiveMotors.textContent = String(activeMotors);
+      el.ovHealthyLines.textContent = String(healthyLines);
+      el.ovMotorsSub.textContent = `M1: ${t.motor1 ? "ON" : "OFF"} | M2: ${t.motor2 ? "ON" : "OFF"}`;
+      el.ovOverallCond.textContent =
+        t.safe1 && t.safe2 ? "System Condition: NORMAL" : "System Condition: FAULT";
 
-    el.voltageValue.textContent = voltage.toFixed(2);
-    el.voltageGaugeArc.style.strokeDashoffset = dashOffset.toFixed(2);
-    el.voltageBarFill.style.width = `${pct}%`;
-    el.voltagePercentLabel.textContent = `${pct}%`;
-    el.voltageProgressBar.setAttribute("aria-valuenow", voltage.toFixed(2));
+      el.l1Voltage.textContent = t.voltage1.toFixed(2);
+      el.l2Voltage.textContent = t.voltage2.toFixed(2);
+      updateGauge(el.l1GaugeArc, t.voltage1);
+      updateGauge(el.l2GaugeArc, t.voltage2);
 
-    let tier = "Low Output";
-    if (voltage >= 16.5) tier = "Peak Solar";
-    else if (voltage >= 11.5) tier = "Charging";
-    else if (voltage >= 4.0) tier = "Low Light";
-    el.voltageTier.textContent = tier;
+      el.l1Badge.textContent = t.safe1 ? "SAFE" : "FAULT (<12V)";
+      el.l1Badge.className = `status-badge ${t.safe1 ? "safe" : "fault"}`;
+      el.l2Badge.textContent = t.safe2 ? "SAFE" : "FAULT (<12V)";
+      el.l2Badge.className = `status-badge ${t.safe2 ? "safe" : "fault"}`;
 
-    if (state.minVoltage === null || voltage < state.minVoltage) state.minVoltage = voltage;
-    if (state.maxVoltage === null || voltage > state.maxVoltage) state.maxVoltage = voltage;
-    state.sumVoltage += voltage;
-    state.totalReadings += 1;
+      el.l1R1.textContent = t.r1 ? "ON" : "OFF";
+      el.l1R2.textContent = t.r2 ? "ON" : "OFF";
+      el.l1Motor1.textContent = t.motor1 ? "ON" : "OFF";
+      el.l2R3.textContent = t.r3 ? "ON" : "OFF";
+      el.l2R4.textContent = t.r4 ? "ON" : "OFF";
+      el.l2Motor2.textContent = t.motor2 ? "ON" : "OFF";
+      el.l1Updated.textContent = formatTime(t.updatedAt);
+      el.l2Updated.textContent = formatTime(t.updatedAt);
 
-    el.minVoltage.textContent = state.minVoltage.toFixed(2);
-    el.cardAvgVoltage.textContent = (state.sumVoltage / state.totalReadings).toFixed(2);
-    el.maxVoltage.textContent = state.maxVoltage.toFixed(2);
-    el.totalReadingsCount.textContent = String(state.totalReadings);
-  }
+      el.sysWifi.textContent = t.wifiConnected ? "Connected" : "Disconnected";
+      el.sysUptime.textContent = t.uptime !== null ? `${t.uptime}s` : "--";
 
-  function clearLiveVoltage(tierText) {
-    state.voltage = null;
-    el.voltageValue.textContent = "N/A";
-    el.voltageGaugeArc.style.strokeDashoffset = GAUGE_CIRCUMFERENCE.toFixed(2);
-    el.voltageBarFill.style.width = "0%";
-    el.voltagePercentLabel.textContent = "0%";
-    el.voltageTier.textContent = tierText;
-  }
+      renderRelayPill(el.r1State, t.r1, true);
+      renderRelayPill(el.r2State, t.r2, true);
+      renderRelayPill(el.r3State, t.r3, true);
+      renderRelayPill(el.r4State, t.r4, true);
 
-  function renderRelay(relayStr, syncLabel, known = true) {
-    const norm = known && typeof relayStr === "string" ? relayStr.trim().toUpperCase() : null;
-    if (!known || (norm !== "ON" && norm !== "OFF")) {
-      state.relayState = null;
-      el.relayStatusCard.classList.remove("is-on");
-      el.relayStateBadge.textContent = "N/A";
-      el.relayStateDesc.textContent = "Awaiting ESP32 confirmation";
-      el.relayOnBtn.classList.remove("active-state");
-      el.relayOffBtn.classList.remove("active-state");
-    } else {
-      const isOn = norm === "ON";
-      state.relayState = norm;
-      el.relayStatusCard.classList.toggle("is-on", isOn);
-      el.relayStateBadge.textContent = norm;
-      el.relayStateDesc.textContent = isOn
-        ? "GPIO26 = LOW (Load Powered)"
-        : "GPIO26 = HIGH (Load Disconnected)";
-      el.relayOnBtn.classList.toggle("active-state", isOn);
-      el.relayOffBtn.classList.toggle("active-state", !isOn);
+      if (!t.safe1) pushAlert("l1-fault", `Line 1 low voltage (${t.voltage1.toFixed(2)}V < 12V).`, "fault");
+      if (!t.safe2) pushAlert("l2-fault", `Line 2 low voltage (${t.voltage2.toFixed(2)}V < 12V).`, "fault");
     }
 
-    el.relayConnPill.textContent = syncLabel;
-    el.relayConnPill.classList.toggle("connected", state.esp32Online && known);
-    el.sysRelayStatus.textContent = syncLabel;
-  }
+    // Requested vs Actual Motor States (never show ON unless confirmed by ESP32)
+    el.m1Requested.textContent = cmd.motor1 ? "ON" : "OFF";
+    el.m2Requested.textContent = cmd.motor2 ? "ON" : "OFF";
+    el.m1Actual.textContent = online ? (t.motor1 ? "ON" : "OFF") : "--";
+    el.m2Actual.textContent = online ? (t.motor2 ? "ON" : "OFF") : "--";
 
-  function renderDeviceAndWifi(data) {
-    if (!data || !state.esp32Online) {
-      el.deviceConnBadge.textContent = "Offline";
-      el.deviceConnBadge.classList.remove("connected");
-      el.cardDeviceName.textContent = "N/A";
-      el.cardDeviceIp.textContent = "N/A";
-      el.cardDeviceUptime.textContent = "N/A";
-      el.cardLastUpdate.textContent = state.lastUpdate || "N/A";
-      el.cardWifiDot.className = "status-dot offline";
-      el.cardWifiStatus.textContent = "Disconnected";
-      el.cardWifiRssi.textContent = "N/A";
-      el.cardWifiQuality.textContent = "N/A";
-      el.rssiBars.querySelectorAll(".rssi-bar").forEach((b) => {
-        b.className = b.className.replace(/\b(active|good|fair|weak)\b/g, "").trim();
-      });
-      return;
+    el.m1ActualBadge.textContent = online ? `Actual: ${t.motor1 ? "ON" : "OFF"}` : "Actual: --";
+    el.m1ActualBadge.className = `status-badge ${online ? (t.motor1 ? "safe" : "neutral") : "neutral"}`;
+    el.m2ActualBadge.textContent = online ? `Actual: ${t.motor2 ? "ON" : "OFF"}` : "Actual: --";
+    el.m2ActualBadge.className = `status-badge ${online ? (t.motor2 ? "safe" : "neutral") : "neutral"}`;
+
+    const m1Blocked = online && cmd.motor1 && !t.safe1;
+    const m2Blocked = online && cmd.motor2 && !t.safe2;
+    el.m1ProtectionWarn.classList.toggle("hidden", !m1Blocked);
+    el.m2ProtectionWarn.classList.toggle("hidden", !m2Blocked);
+    if (m1Blocked) pushAlert("m1-block", "Motor 1 ON rejected due to Line 1 low voltage (<12V).", "warn");
+    if (m2Blocked) pushAlert("m2-block", "Motor 2 ON rejected due to Line 2 low voltage (<12V).", "warn");
+
+    // Chart update
+    if (!state.chartPaused && state.chart && Array.isArray(data.history)) {
+      const pts = data.history.slice(-60);
+      state.chart.data.labels = pts.map((p) => formatTime(p.ts));
+      state.chart.data.datasets[0].data = pts.map((p) => p.voltage1);
+      state.chart.data.datasets[1].data = pts.map((p) => p.voltage2);
+      state.chart.data.datasets[2].data = pts.map(() => MIN_SAFE_VOLTAGE);
+      state.chart.update();
     }
-
-    el.deviceConnBadge.textContent = "Connected";
-    el.deviceConnBadge.classList.add("connected");
-    el.cardDeviceName.textContent = data.deviceId || state.settings.deviceId;
-    el.cardDeviceIp.textContent = data.ip || "N/A";
-    el.cardDeviceUptime.textContent = formatUptime(data.uptime);
-    el.cardLastUpdate.textContent = state.lastUpdate || "N/A";
-
-    const rssiMeta = getRssiMeta(data.rssi);
-    el.cardWifiDot.className = "status-dot online";
-    el.cardWifiStatus.textContent = data.wifi || "Connected";
-    el.cardWifiRssi.textContent = rssiMeta.text;
-    el.cardWifiQuality.textContent = rssiMeta.quality;
-
-    el.rssiBars.querySelectorAll(".rssi-bar").forEach((bar, idx) => {
-      bar.classList.remove("active", "good", "fair", "weak");
-      if (idx < rssiMeta.bars && rssiMeta.tierClass) {
-        bar.classList.add("active", rssiMeta.tierClass);
-      }
-    });
   }
 
-  function renderSettingsMeta() {
-    el.sidebarPollingRate.textContent = `${state.settings.refreshIntervalSec.toFixed(1)} s`;
-    el.graphSubtitle.textContent = `Rolling 60-reading telemetry window (${state.settings.refreshIntervalSec} s interval)`;
-    el.sysBaseUrl.textContent = state.settings.backendUrl || "Not configured";
-  }
-
-  async function pollBackend() {
-    if (!state.settings.backendUrl) {
-      state.backendOnline = false;
-      state.esp32Online = false;
-      el.headerConnectionText.textContent = "Not Configured";
-      el.alertMessage.textContent = "Enter your Render Backend URL in the sidebar and click Save & Connect.";
-      el.alertBanner.classList.remove("hidden");
-      clearLiveVoltage("Not Configured");
-      renderRelay(null, "Disconnected", false);
-      renderDeviceAndWifi(null);
-      return;
-    }
-
-    if (state.pollInFlight) return;
+  async function pollTelemetry() {
+    if (!state.token || state.pollInFlight) return;
     state.pollInFlight = true;
-    beginLoading("Syncing...");
-
     try {
-      const health = await fetchJson(
-        `${state.settings.backendUrl}/api/health?deviceId=${encodeURIComponent(state.settings.deviceId)}`
-      );
-
-      state.backendOnline = true;
-      state.redisConnected = Boolean(health.redisConnected);
-
-      el.sysBackendDot.className = "status-dot online";
-      el.sysBackendStatus.textContent = "Online (Render)";
-      el.sysRedisStatus.textContent = state.redisConnected
-        ? "Connected (Mumbai)"
-        : `Error: ${health.redisError || "Not configured"}`;
-      el.cardRedisStatus.textContent = state.redisConnected ? "Connected (Mumbai)" : "Error";
-
-      const data = await fetchJson(
-        `${state.settings.backendUrl}/api/data?deviceId=${encodeURIComponent(state.settings.deviceId)}`
-      );
-
-      state.esp32Online = Boolean(data.online);
-      const timeStr = formatTime(data.updatedAt);
-      state.lastUpdate = timeStr;
-
-      el.headerStatusDot.className = "status-dot online";
-      el.headerConnectionText.textContent = "Online";
-      el.sysWifiDot.className = "status-dot online";
-      el.sysWifiStatus.textContent = "Connected (Live)";
-      el.voltageLiveBadge.classList.remove("paused");
-      el.voltageLiveText.textContent = `LIVE ${state.settings.refreshIntervalSec}s`;
-      el.alertBanner.classList.add("hidden");
-
-      el.headerLastUpdate.textContent = timeStr;
-      el.sysLastUpdate.textContent = timeStr;
-
-      renderVoltage(Number(data.voltage));
-      if (!state.relayPending) {
-        renderRelay(data.relay, "Synchronized", true);
-      }
-      renderDeviceAndWifi(data);
-
-      hydrateHistory(data.history);
-      if (data.updatedAt && data.updatedAt !== state.lastPlottedTs) {
-        state.lastPlottedTs = data.updatedAt;
-        pushGraphPoint(timeStr, Number(data.voltage));
-      }
+      const data = await apiFetch(`/api/telemetry?deviceId=${encodeURIComponent(state.settings.deviceId)}`);
+      renderTelemetry(data);
     } catch (err) {
-      state.esp32Online = false;
-      const isOffline503 = err.status === 503;
-
-      if (!isOffline503) {
-        state.backendOnline = false;
-        el.sysBackendDot.className = "status-dot offline";
-        el.sysBackendStatus.textContent = "Unreachable";
-      }
-
-      el.headerStatusDot.className = "status-dot offline";
-      el.headerConnectionText.textContent = "Offline";
-      el.sysWifiDot.className = "status-dot offline";
-      el.sysWifiStatus.textContent = "Offline";
-      el.voltageLiveBadge.classList.add("paused");
-      el.voltageLiveText.textContent = "OFFLINE";
-
-      el.alertMessage.textContent = err.message || "Unable to reach HelioPulse backend.";
-      el.alertBanner.classList.remove("hidden");
-
-      clearLiveVoltage("Offline");
-      renderRelay(null, "Disconnected", false);
-      renderDeviceAndWifi(null);
+      el.sysBackend.textContent = "Error";
+      pushAlert("poll-err", `Telemetry error: ${err.message}`, "fault");
     } finally {
       state.pollInFlight = false;
-      endLoading();
     }
   }
 
-  async function sendRelayCommand(targetState) {
-    if (!state.settings.backendUrl || state.relayPending) return;
-
-    state.relayPending = true;
-    el.relayOnBtn.disabled = true;
-    el.relayOffBtn.disabled = true;
-    el.relayConnPill.textContent = `Sending ${targetState}...`;
-    el.relayLastEndpoint.textContent = `POST /api/relay (${targetState})`;
-    beginLoading(`Relay ${targetState}...`);
+  async function sendMotorCommand(motor, desiredState) {
+    el.cmdPendingBadge.classList.remove("hidden");
+    el.m1OnBtn.disabled = true;
+    el.m1OffBtn.disabled = true;
+    el.m2OnBtn.disabled = true;
+    el.m2OffBtn.disabled = true;
 
     try {
-      const res = await fetchJson(`${state.settings.backendUrl}/api/relay`, {
+      await apiFetch("/api/command", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           deviceId: state.settings.deviceId,
-          state: targetState,
+          motor,
+          state: desiredState,
         }),
       });
-
-      if (res.confirmed) {
-        state.esp32Online = true;
-        renderRelay(res.relay, "Confirmed", true);
-        if (typeof res.voltage === "number") renderVoltage(res.voltage);
-        showRelayNotification(`ESP32 confirmed GPIO26 relay ${res.relay}.`, "success");
-      }
+      el.motorConfirmMsg.textContent = `Motor ${motor} ${desiredState ? "ON" : "OFF"} command queued in Redis. Waiting for ESP32 confirmation.`;
+      el.motorConfirmMsg.className = "command-notice success";
+      el.motorConfirmMsg.classList.remove("hidden");
+      pushAlert(null, `Motor ${motor} ${desiredState ? "ON" : "OFF"} command sent.`, "info");
+      await pollTelemetry();
     } catch (err) {
-      showRelayNotification(`Relay command failed: ${err.message}`, "error");
-      pollBackend();
+      el.motorConfirmMsg.textContent = `Command failed: ${err.message}`;
+      el.motorConfirmMsg.className = "command-notice error";
+      el.motorConfirmMsg.classList.remove("hidden");
     } finally {
-      state.relayPending = false;
-      el.relayOnBtn.disabled = false;
-      el.relayOffBtn.disabled = false;
-      endLoading();
+      el.cmdPendingBadge.classList.add("hidden");
+      el.m1OnBtn.disabled = false;
+      el.m1OffBtn.disabled = false;
+      el.m2OnBtn.disabled = false;
+      el.m2OffBtn.disabled = false;
     }
   }
 
+  function requestMotorOn(motor) {
+    state.pendingConfirm = motor;
+    el.confirmMessage.textContent = `Confirm turning Motor ${motor} ON? ESP32 will only energize the motor if Line ${motor} voltage is >= 12.0 V.`;
+    el.confirmModal.classList.remove("hidden");
+  }
+
   function startPolling() {
-    if (state.pollTimerId) clearInterval(state.pollTimerId);
-    renderSettingsMeta();
-    pollBackend();
-    state.pollTimerId = setInterval(pollBackend, state.settings.refreshIntervalSec * 1000);
+    if (state.pollTimer) clearInterval(state.pollTimer);
+    pollTelemetry();
+    state.pollTimer = setInterval(pollTelemetry, state.settings.pollSec * 1000);
   }
 
   function bindEvents() {
-    const openSidebar = () => {
+    setInterval(() => {
+      const now = new Date();
+      el.headerClockDate.textContent = now.toLocaleDateString();
+      el.headerClockTime.textContent = now.toLocaleTimeString([], { hour12: false });
+    }, 1000);
+
+    el.openSidebarBtn.addEventListener("click", () => {
       el.sidebar.classList.add("open");
       el.sidebarBackdrop.classList.add("visible");
-    };
+    });
     const closeSidebar = () => {
       el.sidebar.classList.remove("open");
       el.sidebarBackdrop.classList.remove("visible");
     };
-
-    el.openSidebarBtn.addEventListener("click", openSidebar);
     el.closeSidebarBtn.addEventListener("click", closeSidebar);
     el.sidebarBackdrop.addEventListener("click", closeSidebar);
+    el.navLinks.forEach((l) => l.addEventListener("click", () => { if (window.innerWidth <= 900) closeSidebar(); }));
 
-    el.navLinks.forEach((link) => {
-      link.addEventListener("click", () => {
-        el.navLinks.forEach((item) => item.classList.remove("active"));
-        link.classList.add("active");
-        if (window.innerWidth <= 900) closeSidebar();
-      });
+    el.loginForm.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      el.loginError.classList.add("hidden");
+      try {
+        const res = await apiFetch("/api/auth/login", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ password: el.loginPasswordInput.value }),
+        });
+        state.token = res.token;
+        sessionStorage.setItem(TOKEN_KEY, res.token);
+        el.loginPasswordInput.value = "";
+        el.loginOverlay.classList.add("hidden");
+        startPolling();
+      } catch (err) {
+        el.loginError.textContent = err.message;
+        el.loginError.classList.remove("hidden");
+      }
     });
 
-    el.connectionSettingsForm.addEventListener("submit", (event) => {
-      event.preventDefault();
-      const backendUrl = el.backendUrlInput.value.trim().replace(/\/+$/, "");
+    el.logoutBtn.addEventListener("click", handleLogout);
+
+    el.m1OnBtn.addEventListener("click", () => requestMotorOn(1));
+    el.m2OnBtn.addEventListener("click", () => requestMotorOn(2));
+    el.m1OffBtn.addEventListener("click", () => sendMotorCommand(1, false));
+    el.m2OffBtn.addEventListener("click", () => sendMotorCommand(2, false));
+
+    el.confirmCancelBtn.addEventListener("click", () => {
+      state.pendingConfirm = null;
+      el.confirmModal.classList.add("hidden");
+    });
+    el.confirmProceedBtn.addEventListener("click", () => {
+      const m = state.pendingConfirm;
+      state.pendingConfirm = null;
+      el.confirmModal.classList.add("hidden");
+      if (m === 1 || m === 2) sendMotorCommand(m, true);
+    });
+
+    el.pauseChartBtn.addEventListener("click", () => {
+      state.chartPaused = !state.chartPaused;
+      el.pauseChartBtn.textContent = state.chartPaused ? "Resume Chart" : "Pause Chart";
+    });
+
+    el.clearAlertsBtn.addEventListener("click", () => {
+      el.alertsFeed.innerHTML = "";
+      state.prevAlertState = {};
+    });
+
+    el.settingsForm.addEventListener("submit", (e) => {
+      e.preventDefault();
       const deviceId = el.deviceIdInput.value.trim();
-      const refreshIntervalSec = Number.parseInt(el.refreshIntervalInput.value, 10);
-
-      if (!/^https?:\/\/.+/.test(backendUrl)) {
-        el.settingsFeedback.textContent = "Enter a valid Render backend URL (https://...).";
-        el.settingsFeedback.classList.add("error");
-        return;
-      }
-      if (!/^[a-zA-Z0-9_-]{2,48}$/.test(deviceId)) {
-        el.settingsFeedback.textContent = "Invalid Device ID format.";
-        el.settingsFeedback.classList.add("error");
-        return;
-      }
-      if (!Number.isInteger(refreshIntervalSec) || refreshIntervalSec < 1 || refreshIntervalSec > 60) {
-        el.settingsFeedback.textContent = "Refresh must be 1–60 seconds.";
-        el.settingsFeedback.classList.add("error");
-        return;
-      }
-
-      state.settings = { backendUrl, deviceId, refreshIntervalSec };
-      saveSettings(state.settings);
-      el.settingsFeedback.textContent = `Connected target saved (${deviceId}).`;
-      el.settingsFeedback.classList.remove("error");
+      const pollSec = Number.parseInt(el.pollIntervalInput.value, 10) || 2;
+      state.settings = { deviceId, pollSec: Math.max(2, Math.min(30, pollSec)) };
+      localStorage.setItem(SETTINGS_KEY, JSON.stringify(state.settings));
       startPolling();
-    });
-
-    el.relayOnBtn.addEventListener("click", () => sendRelayCommand("ON"));
-    el.relayOffBtn.addEventListener("click", () => sendRelayCommand("OFF"));
-    el.retryConnectionBtn.addEventListener("click", pollBackend);
-
-    el.resetStatsBtn.addEventListener("click", () => {
-      state.minVoltage = state.voltage;
-      state.maxVoltage = state.voltage;
-      state.sumVoltage = state.voltage !== null ? state.voltage : 0;
-      state.totalReadings = state.voltage !== null ? 1 : 0;
-      el.minVoltage.textContent = state.minVoltage !== null ? state.minVoltage.toFixed(2) : "N/A";
-      el.cardAvgVoltage.textContent = state.voltage !== null ? state.voltage.toFixed(2) : "N/A";
-      el.maxVoltage.textContent = state.maxVoltage !== null ? state.maxVoltage.toFixed(2) : "N/A";
-      el.totalReadingsCount.textContent = String(state.totalReadings);
-    });
-
-    el.clearGraphBtn.addEventListener("click", () => {
-      state.historyLabels.length = 0;
-      state.historyValues.length = 0;
-      el.windowCount.textContent = `0 / ${MAX_HISTORY_POINTS}`;
-      el.sidebarBufferCount.textContent = `0 / ${MAX_HISTORY_POINTS}`;
-      el.avgVoltage.textContent = "N/A";
-      if (voltageChart) voltageChart.update();
+      pushAlert(null, `Settings updated: ${deviceId} (${state.settings.pollSec}s).`, "info");
     });
   }
 
-  function init() {
-    el.backendUrlInput.value = state.settings.backendUrl;
+  async function init() {
+    if (typeof lucide !== "undefined") lucide.createIcons();
+    el.l1GaugeArc.style.strokeDasharray = GAUGE_CIRCUMFERENCE.toFixed(2);
+    el.l2GaugeArc.style.strokeDasharray = GAUGE_CIRCUMFERENCE.toFixed(2);
     el.deviceIdInput.value = state.settings.deviceId;
-    el.refreshIntervalInput.value = String(state.settings.refreshIntervalSec);
-    el.voltageGaugeArc.style.strokeDasharray = GAUGE_CIRCUMFERENCE.toFixed(2);
-    el.voltageGaugeArc.style.strokeDashoffset = GAUGE_CIRCUMFERENCE.toFixed(2);
+    el.pollIntervalInput.value = String(state.settings.pollSec);
 
     initChart();
     bindEvents();
-    renderRelay(null, "Disconnected", false);
-    renderDeviceAndWifi(null);
-    startPolling();
+
+    if (state.token) {
+      try {
+        await apiFetch("/api/auth/verify");
+        el.loginOverlay.classList.add("hidden");
+        startPolling();
+      } catch {
+        handleLogout();
+      }
+    }
   }
 
   document.addEventListener("DOMContentLoaded", init);

@@ -1,9 +1,9 @@
 {
-  "name": "heliopulse-solar-iot",
-  "version": "1.0.0",
+  "name": "esp32-dual-line-monitoring-system",
+  "version": "2.0.0",
   "private": true,
   "type": "module",
-  "description": "HelioPulse Solar Panel IoT Monitoring & Relay Control System (ESP32 + Render + Upstash Redis + Vercel)",
+  "description": "ESP32 Dual Line Voltage Monitoring and Automatic Motor Protection System",
   "scripts": {
     "start": "node server.js"
   },

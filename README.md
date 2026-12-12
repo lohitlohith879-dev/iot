@@ -1,96 +1,58 @@
-# HelioPulse — Solar IoT Monitoring & Relay Control System
+# ESP32 Dual Line Voltage Monitoring & Automatic Motor Protection System
 
-Production full-stack Solar Panel IoT Monitoring and Relay Control project built with **ESP32 Dev Module (Core 3.3.11)**, **Render (Node.js/Express)**, **Upstash Redis (Mumbai `ap-south-1`)**, and **Vercel (Frontend Dashboard)**.
+Industrial SCADA-style IoT monitoring and protection dashboard for an ESP32 dual-line voltage system with 4-channel Active LOW relay control, local 12V autonomous motor protection, SSD1306 OLED status display, Express.js backend, and Upstash Redis persistence.
 
----
+## Hardware Pinout (`esp32-dual-line-01`)
 
-## 1. Root Cause & Fix for ESP32 Compilation Error
+| Component | GPIO Pin | Notes |
+|---|---|---|
+| Voltage Sensor 1 (Line 1) | GPIO 34 | ADC1_CH6 |
+| Voltage Sensor 2 (Line 2) | GPIO 35 | ADC1_CH7 |
+| Green LED | GPIO 25 | Normal / Safe indicator |
+| Red LED | GPIO 26 | Fault / Low-voltage indicator |
+| Buzzer | GPIO 27 | Audible fault alert |
+| Relay 1 (Line 1 Protection) | GPIO 18 | Active LOW (`LOW` = ON) |
+| Relay 2 (Motor 1 Control) | GPIO 19 | Active LOW (`LOW` = ON) |
+| Relay 3 (Line 2 Protection) | GPIO 32 | Active LOW (`LOW` = ON) |
+| Relay 4 (Motor 2 Control) | GPIO 33 | Active LOW (`LOW` = ON) |
+| OLED SDA | GPIO 21 | SSD1306 128x64 I2C |
+| OLED SCL | GPIO 22 | SSD1306 128x64 I2C |
 
-### What Caused the Error
-1. **`NetworkClient.cpp.o: file not recognized: file format not recognized`**
-   - Inspected `C:\Users\Lohith R\AppData\Local\arduino\sketches\110720F62336F2F9C488C1FCB37D31E7\libraries\Network\NetworkClient.cpp.o` (`265,892` bytes) and confirmed its ELF header was all zero bytes (`00 00 00 00 ...`), caused by an interrupted/corrupted Arduino IDE build cache.
-   - Clearing `%LOCALAPPDATA%\arduino\sketches` and `%LOCALAPPDATA%\arduino\cores` forces a clean rebuild of `NetworkClient.cpp.o`.
-2. **`Multiple libraries were found for "WiFi.h"` (`WiFiNINA` warning)**
-   - Both Espressif's ESP32 `WiFi` library (`Arduino15\packages\esp32\hardware\esp32\3.3.11\libraries\WiFi`) and `OneDrive\Documents\Arduino\libraries\WiFiNINA` provide `WiFi.h`. Arduino selects ESP32 `WiFi`, and `heliopulse_esp32.ino` uses ESP32 Core 3.3.11's native `<WiFi.h>` + `<NetworkClientSecure.h>` + `<HTTPClient.h>`. (If you do not use Arduino MKR/Nano 33 IoT boards, removing `WiFiNINA` silences the warning.)
+## Autonomous Local Protection
+- Minimum safe voltage: **12.0 V** per line.
+- Line 1 independently protects Motor 1 (Relay 2); Line 2 independently protects Motor 2 (Relay 4).
+- If a motor ON command is requested from the cloud while its line voltage is below 12.0 V, the ESP32 rejects the ON command locally and keeps the motor OFF.
+- If Wi-Fi or internet connectivity drops, local voltage protection continues operating autonomously.
 
----
+## Environment Variables (`.env` / Render)
 
-## 2. Arduino IDE Configuration & Required Libraries
+```env
+PORT=3050
+UPSTASH_REDIS_REST_URL=
+UPSTASH_REDIS_REST_TOKEN=
+REDIS_PREFIX=dual-line
+DEVICE_API_KEY=
+DASHBOARD_PASSWORD=
+TOKEN_SECRET=
+```
 
-### Exact Arduino IDE Board Settings
-- **Board**: `ESP32 Dev Module` (`esp32` by Espressif Systems **v3.3.11**)
-- **Upload Speed**: `921600` (or `115200` if unstable)
-- **CPU Frequency**: `240MHz (WiFi/BT)`
-- **Flash Frequency**: `80MHz`
-- **Flash Mode**: `QIO`
-- **Flash Size**: `4MB (32Mb)`
-- **Partition Scheme**: `Default 4MB with spiffs (1.2MB APP/1.5MB SPIFFS)`
-- **PSRAM**: `Disabled`
-- **Core Debug Level**: `None`
+Never commit `.env` to GitHub. Configure these variables in the Render dashboard for `https://iot-yv2e.onrender.com`.
 
-### Required Libraries
-- **Built-in ESP32 Core 3.3.11**: `WiFi`, `NetworkClientSecure`, `HTTPClient`, `Network`
-- **Library Manager**: `ArduinoJson` (v7.x, verified with `7.4.3`)
+## API Endpoints
 
----
+- `POST /api/auth/login` — Authenticate dashboard user, returns HMAC-SHA256 Bearer token.
+- `GET /api/auth/verify` — Verify Bearer token.
+- `POST /api/device/telemetry` — ESP32 telemetry ingestion (requires `X-Device-Key` header).
+- `GET /api/device/command?deviceId=esp32-dual-line-01` — ESP32 polls desired motor states (requires `X-Device-Key` header).
+- `GET /api/telemetry?deviceId=esp32-dual-line-01` — Dashboard polling endpoint (Bearer token).
+- `POST /api/command` — Dashboard motor ON/OFF command endpoint (Bearer token, rate-limited).
+- `GET /api/health` — Backend & Redis health check.
 
-## 3. Hardware Wiring Instructions
+## Local Run & Deployment
 
-| Component | ESP32 Pin | Wiring & Safety Notes |
-| --- | --- | --- |
-| **Solar Panel (+)** → `68 kΩ` (`R1`) → Node → `10 kΩ` (`R2`) → `GND` | `GPIO34` (`ADC1_CH6`) | `7.80×` divider ratio. **Never apply `> 3.3 V` to `GPIO34`.** |
-| **Solar Panel (-)** | `GND` | Common ground with ESP32 and relay module. |
-| **Relay Module `IN`** | `GPIO26` | Active `LOW` (`LOW = ON`, `HIGH = OFF`). Boot-initialized to `HIGH` (`OFF`). |
-| **Relay Module `VCC` / `GND`** | `VIN (5V)` / `GND` | Common ground required. |
+```bash
+npm install
+npm start
+```
 
----
-
-## 4. Backend API & Upstash Redis Structure
-
-### Render Environment Variables
-Set these in Render Dashboard (and `.env` locally — never commit `.env`):
-- `UPSTASH_REDIS_REST_URL` — Upstash Redis REST URL (Mumbai `ap-south-1`)
-- `UPSTASH_REDIS_REST_TOKEN` — Upstash Redis REST token
-- `DEVICE_API_KEY` — Shared secret sent by ESP32 in `X-Device-Key`
-- `DEFAULT_DEVICE_ID=HELIOPULSE_ESP32_01`
-- `ALLOWED_ORIGIN=https://your-vercel-site.vercel.app`
-- `RELAY_CONTROL_SECRET` — Optional `x-relay-key` header for relay writes
-
-### Implemented Endpoints
-- `POST /api/device/telemetry` (`X-Device-Key`) — Stores `{ deviceId, voltage, relay, wifi, ip, rssi, uptime }` in Redis and returns `desiredRelay`.
-- `GET /api/device/command?deviceId=HELIOPULSE_ESP32_01` (`X-Device-Key`) — Returns `{"ok":true,"deviceId":"...","state":"ON"|"OFF"|"NONE"}`.
-- `GET /api/data?deviceId=HELIOPULSE_ESP32_01` — Returns live readings + 60-point history (`503` if offline/stale `>15s`).
-- `POST /api/relay` — Queues relay command in Redis and waits up to `5 s` for ESP32 confirmation.
-- `GET /api/health` — Returns backend & Upstash Redis connection status.
-
-### Redis Keys
-- `heliopulse:device:<deviceId>:telemetry`
-- `heliopulse:device:<deviceId>:voltage`
-- `heliopulse:device:<deviceId>:relay`
-- `heliopulse:device:<deviceId>:status`
-- `heliopulse:device:<deviceId>:last_seen`
-- `heliopulse:device:<deviceId>:rssi`
-- `heliopulse:device:<deviceId>:desired_relay`
-- `heliopulse:device:<deviceId>:history`
-
----
-
-## 5. Deployment Steps
-
-1. **Upstash Redis (Mumbai)**: Create database in `ap-south-1` and copy REST URL + Token.
-2. **Render Backend**: Deploy `server.js` + `package.json` (`Build: npm install`, `Start: npm start`) and set the Environment Variables above.
-3. **Vercel Frontend**: Deploy `index.html`, `styles.css`, `app.js`, and `vercel.json` to Vercel. Open the dashboard, enter your Render Backend URL (`https://...onrender.com`) and `HELIOPULSE_ESP32_01` in **Cloud Connection**, and click **Save & Connect**.
-4. **ESP32 Firmware**: Open `firmware/heliopulse_esp32/heliopulse_esp32.ino`, fill in `WIFI_SSID`, `WIFI_PASSWORD`, `BACKEND_URL` (your Render HTTPS URL), and `DEVICE_API_KEY`, then upload.
-
----
-
-## 6. Serial Monitor Testing Procedure
-
-1. Open Serial Monitor at **`115200` baud**.
-2. Confirm startup logs:
-   - `[RELAY] GPIO26 set to OFF (HIGH)`
-   - `[WIFI] Connected! IP: ...`
-   - `[NTP] Clock synchronized.`
-   - `[TELEMETRY] Solar Voltage: XX.XX V | Relay: OFF`
-   - `[TELEMETRY] HTTP 200`
-3. Click **TURN ON** on the dashboard and confirm Serial Monitor prints `[RELAY] GPIO26 set to ON (LOW)` within ~2 seconds and the dashboard badge turns green **ON**.
+Server binds to `0.0.0.0` on `process.env.PORT || 3050`.
