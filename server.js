@@ -232,24 +232,36 @@ app.post("/api/device/telemetry", requireDeviceKey, async (req, res) => {
     return res.status(400).json({ error: "Invalid deviceId." });
   }
 
-  const voltage1 = Number(body.voltage1);
-  const voltage2 = Number(body.voltage2);
-  if (
-    body.voltage1 === null ||
-    body.voltage1 === undefined ||
-    body.voltage2 === null ||
-    body.voltage2 === undefined ||
-    !Number.isFinite(voltage1) ||
-    !Number.isFinite(voltage2) ||
-    voltage1 < 0 ||
-    voltage1 > 50 ||
-    voltage2 < 0 ||
-    voltage2 > 50
-  ) {
-    return res.status(400).json({ error: "Invalid voltage1 or voltage2 reading." });
+  const voltages = {};
+  for (let i = 1; i <= 5; i += 1) {
+    const key = `voltage${i}`;
+    const val = Number(body[key]);
+    if (
+      body[key] === null ||
+      body[key] === undefined ||
+      !Number.isFinite(val) ||
+      val < 0 ||
+      val > 50
+    ) {
+      return res.status(400).json({ error: `Invalid ${key} reading.` });
+    }
+    voltages[key] = Number(val.toFixed(2));
   }
 
-  const boolFields = ["safe1", "safe2", "r1", "r2", "r3", "r4", "motor1", "motor2", "wifiConnected"];
+  const boolFields = [
+    "safe1",
+    "safe2",
+    "safe3",
+    "safe4",
+    "safe5",
+    "r1",
+    "r2",
+    "r3",
+    "r4",
+    "motor1",
+    "motor2",
+    "wifiConnected",
+  ];
   for (const field of boolFields) {
     if (typeof body[field] !== "boolean") {
       return res.status(400).json({ error: `Field '${field}' must be a boolean.` });
@@ -259,10 +271,12 @@ app.post("/api/device/telemetry", requireDeviceKey, async (req, res) => {
   const nowMs = Date.now();
   const telemetry = {
     deviceId,
-    voltage1: Number(voltage1.toFixed(2)),
-    voltage2: Number(voltage2.toFixed(2)),
+    ...voltages,
     safe1: body.safe1,
     safe2: body.safe2,
+    safe3: body.safe3,
+    safe4: body.safe4,
+    safe5: body.safe5,
     r1: body.r1,
     r2: body.r2,
     r3: body.r3,
@@ -279,8 +293,15 @@ app.post("/api/device/telemetry", requireDeviceKey, async (req, res) => {
     const k = keysFor(deviceId);
     const pipeline = redis.pipeline();
     pipeline.set(k.telemetry, telemetry, { ex: TELEMETRY_TTL_SEC });
-    pipeline.lpush(k.history, { ts: nowMs, voltage1: telemetry.voltage1, voltage2: telemetry.voltage2 });
-    pipeline.ltrim(k.history, 0, 59);
+    pipeline.lpush(k.history, {
+      ts: nowMs,
+      voltage1: telemetry.voltage1,
+      voltage2: telemetry.voltage2,
+      voltage3: telemetry.voltage3,
+      voltage4: telemetry.voltage4,
+      voltage5: telemetry.voltage5,
+    });
+    pipeline.ltrim(k.history, 0, 1799);
     pipeline.expire(k.history, TELEMETRY_TTL_SEC);
     await pipeline.exec();
 
@@ -320,13 +341,18 @@ app.get("/api/telemetry", requireDashboardAuth, async (req, res) => {
     return res.status(400).json({ error: "Invalid deviceId." });
   }
 
+  const rangeParam = String(req.query.range || "1m").toLowerCase();
+  const rangeMap = { "1m": 60_000, "5m": 300_000, "15m": 900_000, "1h": 3_600_000 };
+  const rangeMs = rangeMap[rangeParam] || 60_000;
+  const maxPoints = Math.min(1800, Math.ceil(rangeMs / 2000) + 10);
+
   try {
     const redis = getRedis();
     const k = keysFor(deviceId);
     const [rawTelemetry, rawCommands, rawHistory] = await Promise.all([
       redis.get(k.telemetry),
       redis.get(k.commands),
-      redis.lrange(k.history, 0, 59),
+      redis.lrange(k.history, 0, maxPoints - 1),
     ]);
 
     const telemetry = rawTelemetry
@@ -341,8 +367,12 @@ app.get("/api/telemetry", requireDashboardAuth, async (req, res) => {
         : rawCommands
       : { motor1: false, motor2: false, requestedAt: null };
 
+    const cutoff = Date.now() - rangeMs;
     const history = Array.isArray(rawHistory)
-      ? rawHistory.map((item) => (typeof item === "string" ? JSON.parse(item) : item)).reverse()
+      ? rawHistory
+          .map((item) => (typeof item === "string" ? JSON.parse(item) : item))
+          .filter((item) => item && typeof item.ts === "number" && item.ts >= cutoff)
+          .reverse()
       : [];
 
     const ageMs = telemetry?.updatedAt ? Date.now() - telemetry.updatedAt : null;

@@ -3,453 +3,424 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <meta http-equiv="Cache-Control" content="no-store, no-cache, must-revalidate" />
-  <title>DUAL LINE MONITORING SYSTEM</title>
+  <title>FIVE LINE VOLTAGE MONITORING SYSTEM</title>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link
-    href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@500;700&display=swap"
-    rel="stylesheet"
-  />
-  <link rel="stylesheet" href="styles.css" />
-  <script src="https://unpkg.com/lucide@0.468.0/dist/umd/lucide.min.js" defer></script>
-  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.7/dist/chart.umd.min.js" defer></script>
-  <script src="app.js" defer></script>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@500;600&display=swap" rel="stylesheet" />
+  <script src="https://unpkg.com/lucide@latest/dist/umd/lucide.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.3/dist/chart.umd.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/chartjs-plugin-annotation@3.0.1/dist/chartjs-plugin-annotation.min.js"></script>
+  <link rel="stylesheet" href="/styles.css" />
 </head>
 <body>
   <!-- Login Overlay -->
-  <div id="loginOverlay" class="login-overlay" role="dialog" aria-modal="true" aria-labelledby="loginTitle">
+  <div id="login-overlay" class="login-overlay">
     <div class="login-card">
       <div class="login-brand">
         <div class="brand-icon"><i data-lucide="shield-check"></i></div>
         <div>
-          <h2 id="loginTitle">DUAL LINE MONITORING SYSTEM</h2>
-          <p>Operator Authentication Required</p>
+          <h1>FIVE LINE VOLTAGE MONITORING SYSTEM</h1>
+          <p>Industrial 5-Line Voltage &amp; 2-Motor Protection SCADA</p>
         </div>
       </div>
-      <form id="loginForm" class="login-form">
-        <label for="loginPasswordInput" class="setting-label">Dashboard Password</label>
-        <input
-          id="loginPasswordInput"
-          type="password"
-          class="field-input"
-          placeholder="Enter operator password"
-          autocomplete="current-password"
-          required
-        />
-        <p id="loginError" class="login-error hidden" role="alert"></p>
-        <button type="submit" id="loginSubmitBtn" class="btn-primary">
+      <form id="login-form" class="login-form">
+        <label for="login-password">Operator Password</label>
+        <input id="login-password" type="password" placeholder="Enter dashboard password" autocomplete="current-password" required />
+        <p id="login-error" class="form-error hidden"></p>
+        <button id="login-submit" type="submit" class="btn btn-primary btn-full">
           <i data-lucide="log-in"></i>
-          <span>Sign In</span>
+          <span>Sign In to SCADA</span>
         </button>
       </form>
     </div>
   </div>
 
   <!-- Motor ON Confirmation Modal -->
-  <div id="confirmModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="confirmTitle">
+  <div id="confirm-modal" class="modal-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="confirm-title">
     <div class="modal-card">
-      <div class="modal-head">
-        <i data-lucide="alert-triangle" class="amber-icon"></i>
-        <h3 id="confirmTitle">Confirm Motor Activation</h3>
+      <div class="modal-header">
+        <i data-lucide="alert-triangle" class="icon-amber"></i>
+        <h3 id="confirm-title">Confirm Motor Activation</h3>
       </div>
-      <p id="confirmMessage" class="modal-body-text">
-        Are you sure you want to send an ON command? Local ESP32 protection will still block activation if line voltage is below 12.0 V.
+      <p id="confirm-message" class="modal-body">
+        Are you sure you want to send an ON command? Local ESP32 12V protection will block activation if the associated line is below 12.0V.
       </p>
       <div class="modal-actions">
-        <button type="button" id="confirmCancelBtn" class="btn-subtle">Cancel</button>
-        <button type="button" id="confirmProceedBtn" class="btn-primary">Confirm ON</button>
+        <button id="confirm-cancel" type="button" class="btn btn-ghost">Cancel</button>
+        <button id="confirm-proceed" type="button" class="btn btn-primary">Confirm ON</button>
       </div>
     </div>
   </div>
 
-  <div class="app-shell">
-    <div id="sidebarBackdrop" class="sidebar-backdrop" aria-hidden="true"></div>
-
+  <div id="app-shell" class="app-shell hidden">
     <!-- Sidebar -->
-    <aside id="sidebar" class="sidebar" aria-label="System Navigation">
-      <div class="sidebar-brand">
-        <div class="brand-icon"><i data-lucide="cpu"></i></div>
+    <aside id="sidebar" class="sidebar">
+      <div class="sidebar-header">
+        <div class="brand-icon"><i data-lucide="activity"></i></div>
         <div class="brand-text">
-          <span class="brand-title">DualLine SCADA</span>
-          <span class="brand-subtitle">ESP32 Motor Protection</span>
+          <span class="brand-title">FIVE LINE</span>
+          <span class="brand-sub">VOLTAGE &amp; MOTOR SCADA</span>
         </div>
-        <button id="closeSidebarBtn" class="icon-btn mobile-only" type="button" aria-label="Close menu">
+        <button id="sidebar-close" class="icon-btn mobile-only" aria-label="Close navigation">
           <i data-lucide="x"></i>
         </button>
       </div>
 
-      <nav class="sidebar-nav">
-        <span class="nav-section-label">Monitoring</span>
-        <a href="#overview" class="nav-link active"><i data-lucide="layout-dashboard"></i><span>Overview</span></a>
-        <a href="#line1-section" class="nav-link"><i data-lucide="zap"></i><span>Line 1 Monitoring</span></a>
-        <a href="#line2-section" class="nav-link"><i data-lucide="zap"></i><span>Line 2 Monitoring</span></a>
-        <a href="#motor-control-section" class="nav-link"><i data-lucide="cog"></i><span>Motor Control</span></a>
-        <a href="#relay-status-section" class="nav-link"><i data-lucide="toggle-right"></i><span>Relay Status</span></a>
-        <a href="#voltage-analytics-section" class="nav-link"><i data-lucide="activity"></i><span>Voltage Analytics</span></a>
-        <a href="#system-settings-section" class="nav-link"><i data-lucide="sliders"></i><span>System Settings</span></a>
-        <a href="#connection-status-section" class="nav-link"><i data-lucide="server"></i><span>Connection Status</span></a>
+      <nav class="sidebar-nav" aria-label="Main navigation">
+        <a href="#sec-overview" class="nav-item active" data-section="sec-overview">
+          <i data-lucide="layout-dashboard"></i><span>Overview</span>
+        </a>
+        <a href="#sec-lines" class="nav-item" data-section="sec-lines">
+          <i data-lucide="zap"></i><span>Five-Line Monitoring</span>
+        </a>
+        <a href="#sec-motors" class="nav-item" data-section="sec-motors">
+          <i data-lucide="cog"></i><span>Motor Control</span>
+        </a>
+        <a href="#sec-relays" class="nav-item" data-section="sec-relays">
+          <i data-lucide="toggle-right"></i><span>Relay Status</span>
+        </a>
+        <a href="#sec-analytics" class="nav-item" data-section="sec-analytics">
+          <i data-lucide="line-chart"></i><span>Live Voltage Graph</span>
+        </a>
+        <a href="#sec-alerts" class="nav-item" data-section="sec-alerts">
+          <i data-lucide="bell"></i><span>Alert History</span>
+        </a>
+        <a href="#sec-health" class="nav-item" data-section="sec-health">
+          <i data-lucide="cpu"></i><span>Device Information</span>
+        </a>
+        <a href="#sec-settings" class="nav-item" data-section="sec-settings">
+          <i data-lucide="sliders-horizontal"></i><span>Settings</span>
+        </a>
       </nav>
 
       <div class="sidebar-footer">
-        <div class="footer-metric">
-          <span class="footer-label">Device ID</span>
-          <span class="footer-value" id="sidebarDeviceId">esp32-dual-line-01</span>
+        <div class="conn-pill">
+          <span id="sidebar-conn-dot" class="dot dot-offline"></span>
+          <span id="sidebar-conn-label">ESP32 Offline</span>
         </div>
-        <div class="footer-metric">
-          <span class="footer-label">Safe Min</span>
-          <span class="footer-value">12.0 V</span>
-        </div>
+        <div class="device-tag">ID: <code>esp32-dual-line-01</code></div>
       </div>
     </aside>
 
-    <!-- Main Wrapper -->
-    <div class="main-wrapper">
-      <header class="top-header" id="overview">
-        <div class="header-left">
-          <button id="openSidebarBtn" class="icon-btn mobile-only" type="button" aria-label="Open menu">
+    <div id="sidebar-backdrop" class="sidebar-backdrop hidden"></div>
+
+    <!-- Main Content -->
+    <div class="main-wrap">
+      <!-- Top Bar -->
+      <header class="topbar">
+        <div class="topbar-left">
+          <button id="sidebar-open" class="icon-btn mobile-only" aria-label="Open navigation">
             <i data-lucide="menu"></i>
           </button>
           <div>
-            <h1 class="header-title">DUAL LINE MONITORING SYSTEM</h1>
-            <p class="header-subtitle">Industrial Dual-Line Voltage Protection &amp; Remote Motor Control</p>
-          </div>
-        </div>
-
-        <div class="header-right">
-          <div class="live-pill" id="liveIndicatorPill">
-            <span class="status-dot offline" id="livePollDot"></span>
-            <span id="livePollText">LIVE</span>
-          </div>
-
-          <div class="status-chip">
-            <span class="status-dot offline" id="headerEspDot"></span>
-            <div class="status-chip-text">
-              <span class="status-chip-label">ESP32</span>
-              <span class="status-chip-value" id="headerEspBadge">Offline</span>
+            <h1 class="topbar-title">FIVE LINE VOLTAGE MONITORING SYSTEM</h1>
+            <div class="topbar-meta">
+              <span class="live-pill"><span class="dot dot-live"></span> LIVE 2s</span>
+              <span id="topbar-esp-badge" class="badge badge-offline">ESP32 OFFLINE</span>
             </div>
           </div>
-
-          <div class="header-time-box">
-            <span class="time-label" id="headerClockDate">--/--/----</span>
-            <span class="time-value" id="headerClockTime">--:--:--</span>
+        </div>
+        <div class="topbar-right">
+          <div class="time-block">
+            <span class="time-label">System Time</span>
+            <span id="topbar-clock" class="mono">--:--:--</span>
           </div>
-
-          <div class="header-time-box">
+          <div class="time-block">
             <span class="time-label">Last Sync</span>
-            <span class="time-value" id="headerLastSync">--</span>
+            <span id="topbar-sync" class="mono">--</span>
           </div>
-
-          <button type="button" id="logoutBtn" class="btn-subtle" title="Sign Out">
+          <button id="logout-btn" class="btn btn-ghost btn-sm" title="Sign out">
             <i data-lucide="log-out"></i>
-            <span>Logout</span>
+            <span class="desktop-only">Logout</span>
           </button>
         </div>
       </header>
 
-      <main class="dashboard-content">
-        <!-- Overview Analytics -->
-        <section class="overview-kpi-grid" aria-label="Overview Analytics">
-          <article class="card kpi-card">
-            <div class="kpi-top">
-              <span class="kpi-label">Line 1 Voltage</span>
-              <i data-lucide="zap" class="kpi-icon blue"></i>
-            </div>
-            <div class="kpi-val-row">
-              <span class="kpi-value mono" id="ovV1">--</span>
-              <span class="kpi-unit">V</span>
-            </div>
-            <span class="status-badge neutral" id="ovS1">--</span>
-          </article>
-
-          <article class="card kpi-card">
-            <div class="kpi-top">
-              <span class="kpi-label">Line 2 Voltage</span>
-              <i data-lucide="zap" class="kpi-icon cyan"></i>
-            </div>
-            <div class="kpi-val-row">
-              <span class="kpi-value mono" id="ovV2">--</span>
-              <span class="kpi-unit">V</span>
-            </div>
-            <span class="status-badge neutral" id="ovS2">--</span>
-          </article>
-
-          <article class="card kpi-card">
-            <div class="kpi-top">
-              <span class="kpi-label">Active Motors</span>
-              <i data-lucide="cog" class="kpi-icon teal"></i>
-            </div>
-            <div class="kpi-val-row">
-              <span class="kpi-value mono" id="ovActiveMotors">--</span>
-              <span class="kpi-unit">/ 2</span>
-            </div>
-            <span class="kpi-sub" id="ovMotorsSub">Awaiting telemetry</span>
-          </article>
-
-          <article class="card kpi-card">
-            <div class="kpi-top">
-              <span class="kpi-label">Healthy Lines</span>
-              <i data-lucide="shield-check" class="kpi-icon green"></i>
-            </div>
-            <div class="kpi-val-row">
-              <span class="kpi-value mono" id="ovHealthyLines">--</span>
-              <span class="kpi-unit">/ 2</span>
-            </div>
-            <span class="kpi-sub">Min Safe: 12.0 V</span>
-          </article>
-
-          <article class="card kpi-card">
-            <div class="kpi-top">
-              <span class="kpi-label">ESP32 Connection</span>
-              <i data-lucide="wifi" class="kpi-icon cyan"></i>
-            </div>
-            <span class="kpi-value" id="ovEspStatus">Offline</span>
-            <span class="kpi-sub" id="ovOverallCond">System Condition: --</span>
-          </article>
-        </section>
-
-        <!-- Individual Line Monitoring -->
-        <section class="lines-2col-grid" aria-label="Individual Line Monitoring">
-          <!-- Line 1 -->
-          <article id="line1-section" class="card line-card">
-            <div class="card-header">
-              <div class="card-title-group">
-                <span class="card-icon icon-blue"><i data-lucide="zap"></i></span>
-                <div>
-                  <h2 class="card-title">Line 1 Monitoring</h2>
-                  <p class="card-subtitle">Sensor 1 (GPIO 34) | Min Safe: 12.0 V</p>
-                </div>
-              </div>
-              <span class="status-badge neutral" id="l1Badge">--</span>
-            </div>
-
-            <div class="line-body">
-              <div class="gauge-wrap">
-                <svg class="voltage-gauge" viewBox="0 0 160 160">
-                  <circle class="gauge-track" cx="80" cy="80" r="64" />
-                  <circle id="l1GaugeArc" class="gauge-progress blue-stroke" cx="80" cy="80" r="64" />
-                </svg>
-                <div class="gauge-center">
-                  <span class="gauge-val mono" id="l1Voltage">--</span>
-                  <span class="gauge-unit">VOLTS</span>
-                </div>
-              </div>
-
-              <div class="line-details">
-                <div class="detail-row"><span>Relay 1 (Protection):</span><strong class="mono" id="l1R1">--</strong></div>
-                <div class="detail-row"><span>Relay 2 (Motor 1):</span><strong class="mono" id="l1R2">--</strong></div>
-                <div class="detail-row"><span>Motor 1 Actual State:</span><strong class="mono" id="l1Motor1">--</strong></div>
-                <div class="detail-row"><span>Last Updated:</span><strong class="mono" id="l1Updated">--</strong></div>
-              </div>
-            </div>
-          </article>
-
-          <!-- Line 2 -->
-          <article id="line2-section" class="card line-card">
-            <div class="card-header">
-              <div class="card-title-group">
-                <span class="card-icon icon-cyan"><i data-lucide="zap"></i></span>
-                <div>
-                  <h2 class="card-title">Line 2 Monitoring</h2>
-                  <p class="card-subtitle">Sensor 2 (GPIO 35) | Min Safe: 12.0 V</p>
-                </div>
-              </div>
-              <span class="status-badge neutral" id="l2Badge">--</span>
-            </div>
-
-            <div class="line-body">
-              <div class="gauge-wrap">
-                <svg class="voltage-gauge" viewBox="0 0 160 160">
-                  <circle class="gauge-track" cx="80" cy="80" r="64" />
-                  <circle id="l2GaugeArc" class="gauge-progress cyan-stroke" cx="80" cy="80" r="64" />
-                </svg>
-                <div class="gauge-center">
-                  <span class="gauge-val mono" id="l2Voltage">--</span>
-                  <span class="gauge-unit">VOLTS</span>
-                </div>
-              </div>
-
-              <div class="line-details">
-                <div class="detail-row"><span>Relay 3 (Protection):</span><strong class="mono" id="l2R3">--</strong></div>
-                <div class="detail-row"><span>Relay 4 (Motor 2):</span><strong class="mono" id="l2R4">--</strong></div>
-                <div class="detail-row"><span>Motor 2 Actual State:</span><strong class="mono" id="l2Motor2">--</strong></div>
-                <div class="detail-row"><span>Last Updated:</span><strong class="mono" id="l2Updated">--</strong></div>
-              </div>
-            </div>
-          </article>
-        </section>
-
-        <!-- Motor Control Panel -->
-        <section id="motor-control-section" class="card" aria-label="Motor Control Panel">
-          <div class="card-header">
-            <div class="card-title-group">
-              <span class="card-icon icon-teal"><i data-lucide="cog"></i></span>
-              <div>
-                <h2 class="card-title">Motor Control Panel</h2>
-                <p class="card-subtitle">Requested commands are stored in Redis; ESP32 enforces local 12 V protection before energizing relays</p>
-              </div>
-            </div>
-            <span class="status-badge neutral hidden" id="cmdPendingBadge">Command Pending...</span>
+      <main class="content">
+        <!-- 1. Overview -->
+        <section id="sec-overview" class="section">
+          <div class="section-head">
+            <h2>Overview</h2>
+            <span id="overview-condition" class="badge badge-neutral">Awaiting Telemetry</span>
           </div>
 
-          <div class="motors-2col-grid">
-            <div class="motor-box">
-              <div class="motor-box-head">
-                <h3>Motor 1 (Line 1 / Relay 2)</h3>
-                <span class="status-badge neutral" id="m1ActualBadge">Actual: --</span>
+          <div class="kpi-grid-5">
+            <div class="kpi-card">
+              <div class="kpi-top">
+                <span class="kpi-label">Line 1 Voltage</span>
+                <span id="ov-l1-badge" class="badge badge-neutral">--</span>
               </div>
-              <div class="motor-states-row">
-                <span>Requested: <strong class="mono" id="m1Requested">--</strong></span>
-                <span>Actual Hardware: <strong class="mono" id="m1Actual">--</strong></span>
-              </div>
-              <p class="protection-warn hidden" id="m1ProtectionWarn">
-                Low-voltage protection active (&lt; 12.0 V): Motor 1 ON request rejected by local ESP32 protection.
-              </p>
-              <div class="motor-btn-pair">
-                <button type="button" id="m1OnBtn" class="motor-btn btn-on">Motor 1 ON</button>
-                <button type="button" id="m1OffBtn" class="motor-btn btn-off">Motor 1 OFF</button>
-              </div>
+              <div class="kpi-val"><span id="ov-l1-val" class="mono">--</span><span class="unit">V</span></div>
+              <div class="kpi-foot"><span id="ov-l1-trend">Trend: --</span><span id="ov-l1-ts" class="mono">--</span></div>
             </div>
 
-            <div class="motor-box">
-              <div class="motor-box-head">
-                <h3>Motor 2 (Line 2 / Relay 4)</h3>
-                <span class="status-badge neutral" id="m2ActualBadge">Actual: --</span>
+            <div class="kpi-card">
+              <div class="kpi-top">
+                <span class="kpi-label">Line 2 Voltage</span>
+                <span id="ov-l2-badge" class="badge badge-neutral">--</span>
               </div>
-              <div class="motor-states-row">
-                <span>Requested: <strong class="mono" id="m2Requested">--</strong></span>
-                <span>Actual Hardware: <strong class="mono" id="m2Actual">--</strong></span>
+              <div class="kpi-val"><span id="ov-l2-val" class="mono">--</span><span class="unit">V</span></div>
+              <div class="kpi-foot"><span id="ov-l2-trend">Trend: --</span><span id="ov-l2-ts" class="mono">--</span></div>
+            </div>
+
+            <div class="kpi-card">
+              <div class="kpi-top">
+                <span class="kpi-label">Line 3 Voltage</span>
+                <span id="ov-l3-badge" class="badge badge-neutral">--</span>
               </div>
-              <p class="protection-warn hidden" id="m2ProtectionWarn">
-                Low-voltage protection active (&lt; 12.0 V): Motor 2 ON request rejected by local ESP32 protection.
-              </p>
-              <div class="motor-btn-pair">
-                <button type="button" id="m2OnBtn" class="motor-btn btn-on">Motor 2 ON</button>
-                <button type="button" id="m2OffBtn" class="motor-btn btn-off">Motor 2 OFF</button>
+              <div class="kpi-val"><span id="ov-l3-val" class="mono">--</span><span class="unit">V</span></div>
+              <div class="kpi-foot"><span id="ov-l3-trend">Trend: --</span><span id="ov-l3-ts" class="mono">--</span></div>
+            </div>
+
+            <div class="kpi-card">
+              <div class="kpi-top">
+                <span class="kpi-label">Line 4 Voltage</span>
+                <span id="ov-l4-badge" class="badge badge-neutral">--</span>
               </div>
+              <div class="kpi-val"><span id="ov-l4-val" class="mono">--</span><span class="unit">V</span></div>
+              <div class="kpi-foot"><span id="ov-l4-trend">Trend: --</span><span id="ov-l4-ts" class="mono">--</span></div>
+            </div>
+
+            <div class="kpi-card">
+              <div class="kpi-top">
+                <span class="kpi-label">Line 5 Voltage</span>
+                <span id="ov-l5-badge" class="badge badge-neutral">--</span>
+              </div>
+              <div class="kpi-val"><span id="ov-l5-val" class="mono">--</span><span class="unit">V</span></div>
+              <div class="kpi-foot"><span id="ov-l5-trend">Trend: --</span><span id="ov-l5-ts" class="mono">--</span></div>
             </div>
           </div>
 
-          <p id="motorConfirmMsg" class="command-notice hidden" role="status"></p>
-        </section>
-
-        <!-- Relay Monitoring -->
-        <section id="relay-status-section" class="card" aria-label="Four Relay Monitoring">
-          <div class="card-header">
-            <div class="card-title-group">
-              <span class="card-icon icon-blue"><i data-lucide="toggle-right"></i></span>
-              <div>
-                <h2 class="card-title">Relay Monitoring (Actual Hardware States)</h2>
-                <p class="card-subtitle">Active LOW relay module — reflects confirmed ESP32 telemetry only</p>
-              </div>
+          <div class="kpi-grid-3">
+            <div class="kpi-card">
+              <div class="kpi-top"><span class="kpi-label">Active Motors</span><i data-lucide="cog"></i></div>
+              <div class="kpi-val"><span id="ov-motors-val" class="mono">--</span><span class="unit">/ 2</span></div>
+              <div class="kpi-foot"><span id="ov-motors-sub">Awaiting ESP32</span></div>
             </div>
-          </div>
-
-          <div class="relays-4col-grid">
-            <div class="relay-card-item" id="r1Card">
-              <div class="relay-item-head"><strong>R1 — Line 1 Protection</strong><span class="mono pin-tag">GPIO 18</span></div>
-              <span class="relay-pill neutral" id="r1State">--</span>
+            <div class="kpi-card">
+              <div class="kpi-top"><span class="kpi-label">Healthy Lines</span><i data-lucide="shield-check"></i></div>
+              <div class="kpi-val"><span id="ov-healthy-val" class="mono">--</span><span class="unit">/ 5</span></div>
+              <div class="kpi-foot"><span>Min Safe: 12.0 V</span></div>
             </div>
-            <div class="relay-card-item" id="r2Card">
-              <div class="relay-item-head"><strong>R2 — Motor 1 Control</strong><span class="mono pin-tag">GPIO 19</span></div>
-              <span class="relay-pill neutral" id="r2State">--</span>
-            </div>
-            <div class="relay-card-item" id="r3Card">
-              <div class="relay-item-head"><strong>R3 — Line 2 Protection</strong><span class="mono pin-tag">GPIO 32</span></div>
-              <span class="relay-pill neutral" id="r3State">--</span>
-            </div>
-            <div class="relay-card-item" id="r4Card">
-              <div class="relay-item-head"><strong>R4 — Motor 2 Control</strong><span class="mono pin-tag">GPIO 33</span></div>
-              <span class="relay-pill neutral" id="r4State">--</span>
+            <div class="kpi-card">
+              <div class="kpi-top"><span class="kpi-label">ESP32 Connection</span><i data-lucide="wifi"></i></div>
+              <div class="kpi-val kpi-val-sm"><span id="ov-conn-val">Offline</span></div>
+              <div class="kpi-foot"><span id="ov-conn-age">Last seen: --</span></div>
             </div>
           </div>
         </section>
 
-        <!-- Live Voltage Analytics -->
-        <section id="voltage-analytics-section" class="card" aria-label="Live Voltage Analytics">
-          <div class="card-header">
-            <div class="card-title-group">
-              <span class="card-icon icon-cyan"><i data-lucide="activity"></i></span>
-              <div>
-                <h2 class="card-title">Live Voltage Analytics</h2>
-                <p class="card-subtitle">Rolling 60-reading dual-line history with 12 V safety threshold</p>
+        <!-- 2. Five-Line Monitoring -->
+        <section id="sec-lines" class="section">
+          <div class="section-head">
+            <h2>Five-Line Voltage Monitoring</h2>
+            <span class="muted">Threshold: 12.0 V DC</span>
+          </div>
+          <div class="lines-grid-5">
+            <div class="panel" id="line-card-1">
+              <div class="panel-head"><h3>Line 1</h3><span id="l1-status" class="badge badge-neutral">--</span></div>
+              <div class="gauge-wrap"><div class="gauge-num"><span id="l1-volt" class="mono">--</span><small>V</small></div><div class="gauge-bar"><div id="l1-bar" class="gauge-fill" style="width:0%"></div></div></div>
+              <div class="kv-list">
+                <div class="kv"><span>Trend</span><strong id="l1-trend" class="mono">--</strong></div>
+                <div class="kv"><span>Protection (R1)</span><strong id="l1-r1" class="mono">--</strong></div>
+                <div class="kv"><span>Last Update</span><strong id="l1-ts" class="mono">--</strong></div>
               </div>
             </div>
-            <button type="button" id="pauseChartBtn" class="btn-subtle">Pause Chart</button>
-          </div>
-          <div class="chart-wrap">
-            <canvas id="dualVoltageChart"></canvas>
+
+            <div class="panel" id="line-card-2">
+              <div class="panel-head"><h3>Line 2</h3><span id="l2-status" class="badge badge-neutral">--</span></div>
+              <div class="gauge-wrap"><div class="gauge-num"><span id="l2-volt" class="mono">--</span><small>V</small></div><div class="gauge-bar"><div id="l2-bar" class="gauge-fill" style="width:0%"></div></div></div>
+              <div class="kv-list">
+                <div class="kv"><span>Trend</span><strong id="l2-trend" class="mono">--</strong></div>
+                <div class="kv"><span>Protection (R3)</span><strong id="l2-r3" class="mono">--</strong></div>
+                <div class="kv"><span>Last Update</span><strong id="l2-ts" class="mono">--</strong></div>
+              </div>
+            </div>
+
+            <div class="panel" id="line-card-3">
+              <div class="panel-head"><h3>Line 3</h3><span id="l3-status" class="badge badge-neutral">--</span></div>
+              <div class="gauge-wrap"><div class="gauge-num"><span id="l3-volt" class="mono">--</span><small>V</small></div><div class="gauge-bar"><div id="l3-bar" class="gauge-fill" style="width:0%"></div></div></div>
+              <div class="kv-list">
+                <div class="kv"><span>Trend</span><strong id="l3-trend" class="mono">--</strong></div>
+                <div class="kv"><span>Min Safe</span><strong class="mono">12.0 V</strong></div>
+                <div class="kv"><span>Last Update</span><strong id="l3-ts" class="mono">--</strong></div>
+              </div>
+            </div>
+
+            <div class="panel" id="line-card-4">
+              <div class="panel-head"><h3>Line 4</h3><span id="l4-status" class="badge badge-neutral">--</span></div>
+              <div class="gauge-wrap"><div class="gauge-num"><span id="l4-volt" class="mono">--</span><small>V</small></div><div class="gauge-bar"><div id="l4-bar" class="gauge-fill" style="width:0%"></div></div></div>
+              <div class="kv-list">
+                <div class="kv"><span>Trend</span><strong id="l4-trend" class="mono">--</strong></div>
+                <div class="kv"><span>Min Safe</span><strong class="mono">12.0 V</strong></div>
+                <div class="kv"><span>Last Update</span><strong id="l4-ts" class="mono">--</strong></div>
+              </div>
+            </div>
+
+            <div class="panel" id="line-card-5">
+              <div class="panel-head"><h3>Line 5</h3><span id="l5-status" class="badge badge-neutral">--</span></div>
+              <div class="gauge-wrap"><div class="gauge-num"><span id="l5-volt" class="mono">--</span><small>V</small></div><div class="gauge-bar"><div id="l5-bar" class="gauge-fill" style="width:0%"></div></div></div>
+              <div class="kv-list">
+                <div class="kv"><span>Trend</span><strong id="l5-trend" class="mono">--</strong></div>
+                <div class="kv"><span>Min Safe</span><strong class="mono">12.0 V</strong></div>
+                <div class="kv"><span>Last Update</span><strong id="l5-ts" class="mono">--</strong></div>
+              </div>
+            </div>
           </div>
         </section>
 
-        <!-- System Health & Alerts -->
-        <section class="lines-2col-grid">
-          <article id="connection-status-section" class="card" aria-label="System Health">
-            <div class="card-header">
-              <div class="card-title-group">
-                <span class="card-icon icon-blue"><i data-lucide="server"></i></span>
-                <div>
-                  <h2 class="card-title">System Health &amp; Information</h2>
-                  <p class="card-subtitle">Backend, Upstash Redis, Wi-Fi, and ESP32 telemetry diagnostics</p>
-                </div>
+        <!-- 3. Motor Control -->
+        <section id="sec-motors" class="section">
+          <div class="section-head">
+            <h2>Two-Motor Control</h2>
+            <span class="muted">Local ESP32 12V protection cannot be bypassed</span>
+          </div>
+          <div class="dual-grid">
+            <div class="panel">
+              <div class="panel-head">
+                <h3>Motor 1 (Line 1)</h3>
+                <span id="m1-prot-badge" class="badge badge-neutral">--</span>
               </div>
+              <div class="motor-states">
+                <div class="state-box"><span>Requested State</span><strong id="m1-req" class="mono">--</strong></div>
+                <div class="state-box"><span>Actual Relay State</span><strong id="m1-act" class="mono">--</strong></div>
+                <div class="state-box"><span>Line 1 Voltage</span><strong id="m1-volt" class="mono">--</strong></div>
+                <div class="state-box"><span>Last Command</span><strong id="m1-cmd-ts" class="mono">--</strong></div>
+              </div>
+              <div class="btn-row">
+                <button id="m1-on-btn" class="btn btn-success btn-lg" type="button"><i data-lucide="power"></i><span>Motor 1 ON</span></button>
+                <button id="m1-off-btn" class="btn btn-danger btn-lg" type="button"><i data-lucide="power-off"></i><span>Motor 1 OFF</span></button>
+              </div>
+              <p id="m1-feedback" class="cmd-feedback muted"></p>
             </div>
-            <div class="system-grid-2col">
-              <div class="sys-item"><span class="sys-label">ESP32 Device ID</span><span class="sys-value mono" id="sysDeviceId">esp32-dual-line-01</span></div>
-              <div class="sys-item"><span class="sys-label">Wi-Fi Connectivity</span><span class="sys-value" id="sysWifi">--</span></div>
-              <div class="sys-item"><span class="sys-label">Backend API Status</span><span class="sys-value" id="sysBackend">Checking...</span></div>
-              <div class="sys-item"><span class="sys-label">Redis Connectivity</span><span class="sys-value" id="sysRedis">Checking...</span></div>
-              <div class="sys-item"><span class="sys-label">Last Telemetry Received</span><span class="sys-value mono" id="sysLastTelemetry">--</span></div>
-              <div class="sys-item"><span class="sys-label">Telemetry Age</span><span class="sys-value mono" id="sysAge">--</span></div>
-              <div class="sys-item"><span class="sys-label">Device Uptime</span><span class="sys-value mono" id="sysUptime">--</span></div>
-              <div class="sys-item"><span class="sys-label">Online / Offline</span><span class="sys-value" id="sysOnline">Offline</span></div>
-            </div>
-          </article>
 
-          <article class="card" aria-label="Alerts and Notifications">
-            <div class="card-header">
-              <div class="card-title-group">
-                <span class="card-icon icon-amber"><i data-lucide="bell"></i></span>
-                <div>
-                  <h2 class="card-title">Alerts &amp; Notifications</h2>
-                  <p class="card-subtitle">Real-time protection, connection, and command events</p>
-                </div>
+            <div class="panel">
+              <div class="panel-head">
+                <h3>Motor 2 (Line 2)</h3>
+                <span id="m2-prot-badge" class="badge badge-neutral">--</span>
               </div>
-              <button type="button" id="clearAlertsBtn" class="btn-subtle">Clear</button>
+              <div class="motor-states">
+                <div class="state-box"><span>Requested State</span><strong id="m2-req" class="mono">--</strong></div>
+                <div class="state-box"><span>Actual Relay State</span><strong id="m2-act" class="mono">--</strong></div>
+                <div class="state-box"><span>Line 2 Voltage</span><strong id="m2-volt" class="mono">--</strong></div>
+                <div class="state-box"><span>Last Command</span><strong id="m2-cmd-ts" class="mono">--</strong></div>
+              </div>
+              <div class="btn-row">
+                <button id="m2-on-btn" class="btn btn-success btn-lg" type="button"><i data-lucide="power"></i><span>Motor 2 ON</span></button>
+                <button id="m2-off-btn" class="btn btn-danger btn-lg" type="button"><i data-lucide="power-off"></i><span>Motor 2 OFF</span></button>
+              </div>
+              <p id="m2-feedback" class="cmd-feedback muted"></p>
             </div>
-            <ul id="alertsFeed" class="alerts-feed">
-              <li class="alert-item info">Waiting for authenticated telemetry...</li>
+          </div>
+        </section>
+
+        <!-- 4. Relay Status -->
+        <section id="sec-relays" class="section">
+          <div class="section-head">
+            <h2>Four Relay Status Indicators</h2>
+            <span class="muted">Active-LOW Hardware Telemetry</span>
+          </div>
+          <div class="relay-grid">
+            <div class="relay-card">
+              <div class="relay-top"><span class="relay-id">Relay 1</span><span id="rc-r1-badge" class="badge badge-neutral">--</span></div>
+              <div class="relay-name">Line 1 Protection</div>
+              <div class="relay-pin mono">GPIO 18 · <span id="rc-r1-prot">--</span></div>
+            </div>
+            <div class="relay-card">
+              <div class="relay-top"><span class="relay-id">Relay 2</span><span id="rc-r2-badge" class="badge badge-neutral">--</span></div>
+              <div class="relay-name">Motor 1</div>
+              <div class="relay-pin mono">GPIO 19 · <span id="rc-r2-prot">--</span></div>
+            </div>
+            <div class="relay-card">
+              <div class="relay-top"><span class="relay-id">Relay 3</span><span id="rc-r3-badge" class="badge badge-neutral">--</span></div>
+              <div class="relay-name">Line 2 Protection</div>
+              <div class="relay-pin mono">GPIO 32 · <span id="rc-r3-prot">--</span></div>
+            </div>
+            <div class="relay-card">
+              <div class="relay-top"><span class="relay-id">Relay 4</span><span id="rc-r4-badge" class="badge badge-neutral">--</span></div>
+              <div class="relay-name">Motor 2</div>
+              <div class="relay-pin mono">GPIO 33 · <span id="rc-r4-prot">--</span></div>
+            </div>
+          </div>
+        </section>
+
+        <!-- 5. Live Voltage Graph -->
+        <section id="sec-analytics" class="section">
+          <div class="section-head">
+            <h2>Live Five-Line Voltage Graph</h2>
+            <div class="chart-controls">
+              <div class="range-group" role="group" aria-label="Time range">
+                <button type="button" class="btn btn-sm range-btn active" data-range="1m">1m</button>
+                <button type="button" class="btn btn-sm range-btn" data-range="5m">5m</button>
+                <button type="button" class="btn btn-sm range-btn" data-range="15m">15m</button>
+                <button type="button" class="btn btn-sm range-btn" data-range="1h">1h</button>
+              </div>
+              <button id="chart-pause-btn" type="button" class="btn btn-ghost btn-sm">
+                <i data-lucide="pause"></i><span>Pause</span>
+              </button>
+            </div>
+          </div>
+          <div class="panel chart-panel">
+            <canvas id="voltage-chart"></canvas>
+          </div>
+        </section>
+
+        <!-- 6. Alert History -->
+        <section id="sec-alerts" class="section">
+          <div class="section-head">
+            <h2>Alert History</h2>
+            <button id="clear-alerts-btn" type="button" class="btn btn-ghost btn-sm">Clear</button>
+          </div>
+          <div class="panel">
+            <ul id="alerts-list" class="alerts-list">
+              <li class="alert-empty">No alerts recorded yet.</li>
             </ul>
-          </article>
+          </div>
         </section>
 
-        <!-- System Settings -->
-        <section id="system-settings-section" class="card" aria-label="System Settings">
-          <div class="card-header">
-            <div class="card-title-group">
-              <span class="card-icon icon-teal"><i data-lucide="sliders"></i></span>
-              <div>
-                <h2 class="card-title">System Settings</h2>
-                <p class="card-subtitle">Relative API routing (/api/*) — zero hardcoded localhost URLs</p>
-              </div>
+        <!-- 7. Device Information / System Health -->
+        <section id="sec-health" class="section">
+          <div class="section-head">
+            <h2>Device Information &amp; System Health</h2>
+          </div>
+          <div class="panel">
+            <div class="health-grid">
+              <div class="kv"><span>ESP32 Status</span><strong id="sh-online" class="mono">--</strong></div>
+              <div class="kv"><span>Wi-Fi Connection</span><strong id="sh-wifi" class="mono">--</strong></div>
+              <div class="kv"><span>Last Telemetry</span><strong id="sh-last" class="mono">--</strong></div>
+              <div class="kv"><span>Backend API</span><strong id="sh-backend" class="mono">--</strong></div>
+              <div class="kv"><span>5-Line Monitoring</span><strong id="sh-5line" class="mono">--</strong></div>
+              <div class="kv"><span>Motor 1 Status</span><strong id="sh-m1" class="mono">--</strong></div>
+              <div class="kv"><span>Motor 2 Status</span><strong id="sh-m2" class="mono">--</strong></div>
+              <div class="kv"><span>Active Faults</span><strong id="sh-faults" class="mono">--</strong></div>
+              <div class="kv"><span>System Uptime</span><strong id="sh-uptime" class="mono">--</strong></div>
+              <div class="kv"><span>Redis Storage</span><strong id="sh-redis" class="mono">--</strong></div>
             </div>
           </div>
-          <form id="settingsForm" class="settings-form-row">
-            <div class="setting-field">
-              <label for="deviceIdInput" class="setting-label">Target Device ID</label>
-              <input id="deviceIdInput" type="text" class="field-input" value="esp32-dual-line-01" required />
+        </section>
+
+        <!-- 8. Settings -->
+        <section id="sec-settings" class="section">
+          <div class="section-head">
+            <h2>Settings</h2>
+          </div>
+          <div class="panel settings-panel">
+            <div class="settings-row">
+              <label for="setting-timeout">Offline Timeout (seconds)</label>
+              <input id="setting-timeout" type="number" min="5" max="120" value="15" />
             </div>
-            <div class="setting-field">
-              <label for="pollIntervalInput" class="setting-label">Polling Interval (seconds)</label>
-              <input id="pollIntervalInput" type="number" min="2" max="30" class="field-input" value="2" required />
+            <div class="settings-row">
+              <label for="setting-poll">Dashboard Refresh (seconds)</label>
+              <input id="setting-poll" type="number" min="2" max="30" value="2" />
             </div>
-            <div class="setting-field">
-              <button type="submit" class="btn-primary">Apply Settings</button>
-            </div>
-          </form>
+            <button id="save-settings-btn" type="button" class="btn btn-primary btn-sm">Save Settings</button>
+            <span id="settings-saved-msg" class="muted"></span>
+          </div>
         </section>
       </main>
     </div>
   </div>
+
+  <script src="/app.js"></script>
 </body>
 </html>

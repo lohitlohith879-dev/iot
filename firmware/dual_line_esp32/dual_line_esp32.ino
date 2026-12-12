@@ -123,9 +123,17 @@ const float MIN_SAFE_VOLTAGE = 12.0f;
 const float DIVIDER_RATIO = 7.80f; // Adjust for your voltage divider resistors
 const float CALIBRATION_FACTOR_1 = 1.000f;
 const float CALIBRATION_FACTOR_2 = 1.000f;
+const float CALIBRATION_FACTOR_3 = 1.000f;
+const float CALIBRATION_FACTOR_4 = 1.000f;
+const float CALIBRATION_FACTOR_5 = 1.000f;
 const int ADC_SAMPLES = 24;
 
+#define SENSOR3_PIN 36 // ADC1_CH0 (VP)
+#define SENSOR4_PIN 39 // ADC1_CH3 (VN)
+#define SENSOR5_PIN 14 // Adjust to your 5th voltage sensor pin
+
 const unsigned long TELEMETRY_INTERVAL_MS = 2000UL;
+const unsigned long COMMAND_INTERVAL_MS = 1000UL;
 const unsigned long WIFI_CHECK_MS = 10000UL;
 
 // ============================================================================
@@ -136,8 +144,14 @@ NetworkClientSecure secureClient;
 
 float voltage1 = 0.0f;
 float voltage2 = 0.0f;
+float voltage3 = 0.0f;
+float voltage4 = 0.0f;
+float voltage5 = 0.0f;
 bool safe1 = false;
 bool safe2 = false;
+bool safe3 = false;
+bool safe4 = false;
+bool safe5 = false;
 bool r1State = false;
 bool r2State = false;
 bool r3State = false;
@@ -150,6 +164,7 @@ bool oledReady = false;
 bool ntpSynced = false;
 
 unsigned long lastTelemetryMs = 0;
+unsigned long lastCommandMs = 0;
 unsigned long lastWifiCheckMs = 0;
 
 // ============================================================================
@@ -178,9 +193,15 @@ float readLineVoltage(int pin, float calFactor) {
 void runLocalProtection() {
   voltage1 = readLineVoltage(SENSOR1_PIN, CALIBRATION_FACTOR_1);
   voltage2 = readLineVoltage(SENSOR2_PIN, CALIBRATION_FACTOR_2);
+  voltage3 = readLineVoltage(SENSOR3_PIN, CALIBRATION_FACTOR_3);
+  voltage4 = readLineVoltage(SENSOR4_PIN, CALIBRATION_FACTOR_4);
+  voltage5 = readLineVoltage(SENSOR5_PIN, CALIBRATION_FACTOR_5);
 
   safe1 = (voltage1 >= MIN_SAFE_VOLTAGE);
   safe2 = (voltage2 >= MIN_SAFE_VOLTAGE);
+  safe3 = (voltage3 >= MIN_SAFE_VOLTAGE);
+  safe4 = (voltage4 >= MIN_SAFE_VOLTAGE);
+  safe5 = (voltage5 >= MIN_SAFE_VOLTAGE);
 
   // Line 1 & Motor 1 Protection
   r1State = safe1;
@@ -288,8 +309,14 @@ void sendTelemetry() {
   doc["deviceId"] = DEVICE_ID;
   doc["voltage1"] = voltage1;
   doc["voltage2"] = voltage2;
+  doc["voltage3"] = voltage3;
+  doc["voltage4"] = voltage4;
+  doc["voltage5"] = voltage5;
   doc["safe1"] = safe1;
   doc["safe2"] = safe2;
+  doc["safe3"] = safe3;
+  doc["safe4"] = safe4;
+  doc["safe5"] = safe5;
   doc["r1"] = r1State;
   doc["r2"] = r2State;
   doc["r3"] = r3State;
@@ -325,6 +352,9 @@ void setup() {
   analogReadResolution(12);
   analogSetPinAttenuation(SENSOR1_PIN, ADC_11db);
   analogSetPinAttenuation(SENSOR2_PIN, ADC_11db);
+  analogSetPinAttenuation(SENSOR3_PIN, ADC_11db);
+  analogSetPinAttenuation(SENSOR4_PIN, ADC_11db);
+  analogSetPinAttenuation(SENSOR5_PIN, ADC_11db);
 
   Wire.begin(OLED_SDA, OLED_SCL);
   oledReady = display.begin(SSD1306_SWITCHCAPVCC, 0x3C);
@@ -349,9 +379,13 @@ void loop() {
     }
   }
 
+  if (millis() - lastCommandMs >= COMMAND_INTERVAL_MS) {
+    lastCommandMs = millis();
+    fetchCommands();
+  }
+
   if (millis() - lastTelemetryMs >= TELEMETRY_INTERVAL_MS) {
     lastTelemetryMs = millis();
-    fetchCommands();
     runLocalProtection(); // Re-apply protection immediately with latest
                           // commands
     sendTelemetry();
