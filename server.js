@@ -289,6 +289,24 @@ app.post("/api/device/telemetry", requireDeviceKey, async (req, res) => {
   };
 
   try {
+    const fastApiUrl = (process.env.FASTAPI_URL || "").trim().replace(/\/+$/, "");
+    const fastApiKey = (process.env.FASTAPI_API_KEY || "").trim();
+    if (fastApiUrl && fastApiKey) {
+      const faRes = await fetch(`${fastApiUrl}/api/v1/telemetry`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-FastAPI-Key": fastApiKey,
+        },
+        body: JSON.stringify(telemetry),
+        signal: AbortSignal.timeout(4000),
+      });
+      if (faRes.ok) {
+        const faData = await faRes.json();
+        return res.status(200).json({ ok: true, deviceId, updatedAt: faData.updatedAt || nowMs, via: "fastapi" });
+      }
+    }
+
     const redis = getRedis();
     const k = keysFor(deviceId);
     const pipeline = redis.pipeline();
@@ -318,6 +336,24 @@ app.get("/api/device/command", requireDeviceKey, async (req, res) => {
   }
 
   try {
+    const fastApiUrl = (process.env.FASTAPI_URL || "").trim().replace(/\/+$/, "");
+    const fastApiKey = (process.env.FASTAPI_API_KEY || "").trim();
+    if (fastApiUrl && fastApiKey) {
+      const faRes = await fetch(`${fastApiUrl}/api/v1/telemetry`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-FastAPI-Key": fastApiKey,
+        },
+        body: JSON.stringify(telemetry),
+        signal: AbortSignal.timeout(4000),
+      });
+      if (faRes.ok) {
+        const faData = await faRes.json();
+        return res.status(200).json({ ok: true, deviceId, updatedAt: faData.updatedAt || nowMs, via: "fastapi" });
+      }
+    }
+
     const redis = getRedis();
     const k = keysFor(deviceId);
     const raw = await redis.get(k.commands);
@@ -335,6 +371,28 @@ app.get("/api/device/command", requireDeviceKey, async (req, res) => {
 // ============================================================================
 // Dashboard Protected Endpoints (Authenticated via Bearer Token)
 // ============================================================================
+app.get("/api/analysis", requireDashboardAuth, async (req, res) => {
+  const deviceId = resolveDeviceId(req.query.deviceId);
+  if (!deviceId) {
+    return res.status(400).json({ error: "Invalid deviceId." });
+  }
+  const fastApiUrl = (process.env.FASTAPI_URL || "").trim().replace(/\/+$/, "");
+  const fastApiKey = (process.env.FASTAPI_API_KEY || "").trim();
+  if (!fastApiUrl || !fastApiKey) {
+    return res.status(503).json({ error: "FastAPI service is not configured." });
+  }
+  try {
+    const faRes = await fetch(`${fastApiUrl}/api/v1/analysis?deviceId=${encodeURIComponent(deviceId)}`, {
+      headers: { "X-FastAPI-Key": fastApiKey },
+      signal: AbortSignal.timeout(4000),
+    });
+    const faData = await faRes.json();
+    return res.status(faRes.status).json(faData);
+  } catch (err) {
+    return res.status(502).json({ error: `FastAPI analysis error: ${err.message}` });
+  }
+});
+
 app.get("/api/telemetry", requireDashboardAuth, async (req, res) => {
   const deviceId = resolveDeviceId(req.query.deviceId);
   if (!deviceId) {
@@ -347,6 +405,24 @@ app.get("/api/telemetry", requireDashboardAuth, async (req, res) => {
   const maxPoints = Math.min(1800, Math.ceil(rangeMs / 2000) + 10);
 
   try {
+    const fastApiUrl = (process.env.FASTAPI_URL || "").trim().replace(/\/+$/, "");
+    const fastApiKey = (process.env.FASTAPI_API_KEY || "").trim();
+    if (fastApiUrl && fastApiKey) {
+      const faRes = await fetch(`${fastApiUrl}/api/v1/telemetry`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-FastAPI-Key": fastApiKey,
+        },
+        body: JSON.stringify(telemetry),
+        signal: AbortSignal.timeout(4000),
+      });
+      if (faRes.ok) {
+        const faData = await faRes.json();
+        return res.status(200).json({ ok: true, deviceId, updatedAt: faData.updatedAt || nowMs, via: "fastapi" });
+      }
+    }
+
     const redis = getRedis();
     const k = keysFor(deviceId);
     const [rawTelemetry, rawCommands, rawHistory] = await Promise.all([
@@ -419,6 +495,24 @@ app.post("/api/command", requireDashboardAuth, commandRateLimiter, async (req, r
   }
 
   try {
+    const fastApiUrl = (process.env.FASTAPI_URL || "").trim().replace(/\/+$/, "");
+    const fastApiKey = (process.env.FASTAPI_API_KEY || "").trim();
+    if (fastApiUrl && fastApiKey) {
+      const faRes = await fetch(`${fastApiUrl}/api/v1/telemetry`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-FastAPI-Key": fastApiKey,
+        },
+        body: JSON.stringify(telemetry),
+        signal: AbortSignal.timeout(4000),
+      });
+      if (faRes.ok) {
+        const faData = await faRes.json();
+        return res.status(200).json({ ok: true, deviceId, updatedAt: faData.updatedAt || nowMs, via: "fastapi" });
+      }
+    }
+
     const redis = getRedis();
     const k = keysFor(deviceId);
     const rawCmd = await redis.get(k.commands);
