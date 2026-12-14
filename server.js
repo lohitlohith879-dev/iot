@@ -245,9 +245,9 @@ app.post("/api/device/telemetry", requireDeviceKey, async (req, res) => {
       body[key] !== undefined && body[key] !== null
         ? body[key]
         : i === 6
-          ? body.voltageR1
+          ? (body.voltageR1 ?? 0)
           : i === 7
-            ? body.voltageR2
+            ? (body.voltageR2 ?? 0)
             : undefined;
     const val = Number(rawVal);
     if (rawVal === null || rawVal === undefined || !Number.isFinite(val) || val < 0 || val > 50) {
@@ -259,26 +259,8 @@ app.post("/api/device/telemetry", requireDeviceKey, async (req, res) => {
   const voltageR1 = body.voltageR1 !== undefined ? Number(Number(body.voltageR1).toFixed(2)) : voltages.voltage6;
   const voltageR2 = body.voltageR2 !== undefined ? Number(Number(body.voltageR2).toFixed(2)) : voltages.voltage7;
 
-  const boolFields = [
-    "safe1",
-    "safe2",
-    "safe3",
-    "safe4",
-    "safe5",
-    "safe6",
-    "safe7",
-    "safeR1",
-    "safeR2",
-    "r1",
-    "r2",
-    "r3",
-    "r4",
-    "manualRelay1Request",
-    "manualRelay3Request",
-    "ads1115Connected",
-    "wifiConnected",
-  ];
-  for (const field of boolFields) {
+  const requiredBoolFields = ["safe1", "safe2", "safe3", "safe4", "safe5", "r1", "r2", "r3", "r4", "wifiConnected"];
+  for (const field of requiredBoolFields) {
     if (typeof body[field] !== "boolean") {
       return res.status(400).json({ error: `Field '${field}' must be a boolean.` });
     }
@@ -295,17 +277,17 @@ app.post("/api/device/telemetry", requireDeviceKey, async (req, res) => {
     safe3: body.safe3,
     safe4: body.safe4,
     safe5: body.safe5,
-    safe6: body.safe6,
-    safe7: body.safe7,
-    safeR1: body.safeR1,
-    safeR2: body.safeR2,
+    safe6: Boolean(body.safe6 ?? body.safeR1 ?? false),
+    safe7: Boolean(body.safe7 ?? body.safeR2 ?? false),
+    safeR1: Boolean(body.safeR1 ?? body.safe6 ?? false),
+    safeR2: Boolean(body.safeR2 ?? body.safe7 ?? false),
     r1: body.r1,
     r2: body.r2,
     r3: body.r3,
     r4: body.r4,
-    manualRelay1Request: body.manualRelay1Request,
-    manualRelay3Request: body.manualRelay3Request,
-    ads1115Connected: body.ads1115Connected,
+    manualRelay1Request: Boolean(body.manualRelay1Request ?? false),
+    manualRelay3Request: Boolean(body.manualRelay3Request ?? false),
+    ads1115Connected: Boolean(body.ads1115Connected ?? false),
     wifiConnected: body.wifiConnected,
     uptime: Number.isFinite(Number(body.uptime)) ? Math.floor(Number(body.uptime)) : null,
     updatedAt: nowMs,
