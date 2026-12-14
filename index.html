@@ -79,6 +79,9 @@
         <a href="#sec-relays" class="nav-item" data-section="sec-relays">
           <i data-lucide="toggle-right"></i><span>Relay Status</span>
         </a>
+        <a href="#sec-kv" class="nav-item" data-section="sec-kv">
+          <i data-lucide="database"></i><span>Dynamic Device Data</span>
+        </a>
         <a href="#sec-analytics" class="nav-item" data-section="sec-analytics">
           <i data-lucide="line-chart"></i><span>Live Voltage Graph</span>
         </a>
@@ -147,7 +150,7 @@
           <div class="kpi-grid-5">
             <div class="kpi-card">
               <div class="kpi-top">
-                <span class="kpi-label">Line 1 Voltage</span>
+                <span class="kpi-label">Line 1 (GPIO34)</span>
                 <span id="ov-l1-badge" class="badge badge-neutral">--</span>
               </div>
               <div class="kpi-val"><span id="ov-l1-val" class="mono">--</span><span class="unit">V</span></div>
@@ -156,7 +159,7 @@
 
             <div class="kpi-card">
               <div class="kpi-top">
-                <span class="kpi-label">Line 2 Voltage</span>
+                <span class="kpi-label">Line 2 (GPIO32)</span>
                 <span id="ov-l2-badge" class="badge badge-neutral">--</span>
               </div>
               <div class="kpi-val"><span id="ov-l2-val" class="mono">--</span><span class="unit">V</span></div>
@@ -165,7 +168,7 @@
 
             <div class="kpi-card">
               <div class="kpi-top">
-                <span class="kpi-label">Line 3 Voltage</span>
+                <span class="kpi-label">Line 3 (GPIO33)</span>
                 <span id="ov-l3-badge" class="badge badge-neutral">--</span>
               </div>
               <div class="kpi-val"><span id="ov-l3-val" class="mono">--</span><span class="unit">V</span></div>
@@ -174,7 +177,7 @@
 
             <div class="kpi-card">
               <div class="kpi-top">
-                <span class="kpi-label">Line 4 Voltage</span>
+                <span class="kpi-label">Line 4 (GPIO36)</span>
                 <span id="ov-l4-badge" class="badge badge-neutral">--</span>
               </div>
               <div class="kpi-val"><span id="ov-l4-val" class="mono">--</span><span class="unit">V</span></div>
@@ -183,7 +186,7 @@
 
             <div class="kpi-card">
               <div class="kpi-top">
-                <span class="kpi-label">Line 5 Voltage</span>
+                <span class="kpi-label">Line 5 (GPIO39)</span>
                 <span id="ov-l5-badge" class="badge badge-neutral">--</span>
               </div>
               <div class="kpi-val"><span id="ov-l5-val" class="mono">--</span><span class="unit">V</span></div>
@@ -201,7 +204,7 @@
 
             <div class="kpi-card">
               <div class="kpi-top">
-                <span class="kpi-label">LINE R2 (ADS A1)</span>
+                <span class="kpi-label">LINE R2 (GPIO35)</span>
                 <span id="ov-r2-badge" class="badge badge-neutral">--</span>
               </div>
               <div class="kpi-val"><span id="ov-r2-val" class="mono">--</span><span class="unit">V</span></div>
@@ -372,6 +375,35 @@
           </div>
         </section>
 
+        <!-- Dynamic Device Data -->
+        <section id="sec-kv" class="section">
+          <div class="section-head">
+            <h2>Dynamic Device Data</h2>
+            <div class="chart-controls">
+              <input id="kv-search" type="search" placeholder="Search keys..." style="padding:0.35rem 0.65rem;border-radius:6px;border:1px solid var(--border);background:var(--bg-surface);color:var(--text-main);" />
+              <select id="kv-type-filter" style="padding:0.35rem 0.65rem;border-radius:6px;border:1px solid var(--border);background:var(--bg-surface);color:var(--text-main);">
+                <option value="all">All Types</option>
+                <option value="number">Number</option>
+                <option value="string">String</option>
+                <option value="boolean">Boolean</option>
+                <option value="object">Object</option>
+                <option value="array">Array</option>
+              </select>
+              <button id="kv-refresh-btn" type="button" class="btn btn-ghost btn-sm">Refresh</button>
+            </div>
+          </div>
+          <div class="panel" style="margin-bottom:1rem">
+            <div class="chart-controls">
+              <input id="kv-new-key" type="text" placeholder="Key name" style="padding:0.4rem 0.65rem;border-radius:6px;border:1px solid var(--border);background:var(--bg-primary);color:var(--text-main);" />
+              <input id="kv-new-val" type="text" placeholder='Value (e.g. 12.5, true, "ok", {"a":1})' style="flex:1;min-width:180px;padding:0.4rem 0.65rem;border-radius:6px;border:1px solid var(--border);background:var(--bg-primary);color:var(--text-main);" />
+              <button id="kv-save-btn" type="button" class="btn btn-primary btn-sm">Set Key</button>
+            </div>
+          </div>
+          <div class="panel">
+            <div id="kv-list" class="kv-list"><div class="muted">No dynamic keys stored yet.</div></div>
+          </div>
+        </section>
+
         <!-- 5. Live Voltage Graph -->
         <section id="sec-analytics" class="section">
           <div class="section-head">
@@ -465,6 +497,7 @@
     </div>
   </div>
 
+  <script src="/socket.io/socket.io.js"></script>
   <script src="/app.js"></script>
 </body>
 </html>

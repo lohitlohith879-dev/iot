@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 import { Redis } from "@upstash/redis";
 import cors from "cors";
 import express from "express";
+import { Server as SocketIOServer } from "socket.io";
 import { WebSocketServer } from "ws";
 
 const __filename = fileURLToPath(import.meta.url);
@@ -316,10 +317,21 @@ app.post("/api/device/telemetry", requireDeviceKey, async (req, res) => {
     r3: body.r3,
     r4: body.r4,
     relay2Auto: Boolean(body.relay2Auto ?? false),
+    relay4Auto: Boolean(body.relay4Auto ?? false),
     manualRelay1Request: Boolean(body.manualRelay1Request ?? false),
     manualRelay3Request: Boolean(body.manualRelay3Request ?? false),
     ads1115Connected: Boolean(body.ads1115Connected ?? false),
     wifiConnected: body.wifiConnected,
+    ackSeq: Number.isFinite(Number(body.ackSeq)) ? Number(body.ackSeq) : null,
+    hardware: {
+      line1Pin: Number(body.line1Pin ?? 34),
+      line2Pin: Number(body.line2Pin ?? 32),
+      line3Pin: Number(body.line3Pin ?? 33),
+      line4Pin: Number(body.line4Pin ?? 36),
+      line5Pin: Number(body.line5Pin ?? 39),
+      r1Source: String(body.r1Source || "ADS1115_A0"),
+      r2Pin: Number(body.r2Pin ?? 35),
+    },
     uptime: Number.isFinite(Number(body.uptime)) ? Math.floor(Number(body.uptime)) : null,
     updatedAt: nowMs,
   };
@@ -566,6 +578,7 @@ app.post("/api/command", requireDashboardAuth, commandRateLimiter, async (req, r
     const updated = {
       relay1: relay === 1 ? state : Boolean(current.relay1),
       relay3: relay === 3 ? state : Boolean(current.relay3),
+      cmdSeq: Number(current.cmdSeq || 0) + 1,
       requestedAt: Date.now(),
     };
 
@@ -576,7 +589,67 @@ app.post("/api/command", requireDashboardAuth, commandRateLimiter, async (req, r
   }
 });
 
+// Dynamic Key-Value Management (Express Gateway -> Redis)
+app.get("/api/kv/:deviceId", requireDashboardAuth, async (req, res) => {
+  const deviceId = resolveDeviceId(req.params.deviceId);
+  if (!deviceId) return res.status(400).json({ error: "Invalid deviceId." });
+  try {
+    const raw = (await getRedis().hgetall(`${REDIS_PREFIX}:device:${deviceId}:kv`)) || {};
+    const items = Object.entries(raw).map(([key, val]) => {
+      const parsed = typeof val === "string" ? JSON.parse(val) : val;
+      return parsed && typeof parsed === "object" && "value" in parsed
+        ? parsed
+        : { key, value: parsed, type: Array.isArray(parsed) ? "array" : typeof parsed, updatedAt: null };
+    });
+    return res.json({ deviceId, items });
+  } catch (err) {
+    return res.status(500).json({ error: err.message });
+  }
+});
+
+app.post("/api/kv/:deviceId", requireDashboardAuth, async (req, res) => {
+  const deviceId = resolveDeviceId(req.params.deviceId);
+  const key = String(req.body?.key || "").trim();
+  if (!deviceId || !key || key.length > 64) return res.status(400).json({ error: "Invalid deviceId or key." });
+  const value = req.body?.value;
+  const entry = {
+    key,
+    value,
+    type: Array.isArray(value) ? "array" : value === null ? "null" : typeof value,
+    updatedAt: Date.now(),
+  };
+  try {
+    await getRedis().hset(`${REDIS_PREFIX}:device:${deviceId}:kv`, { [key]: JSON.stringify(entry) });
+    io.emit("iot:update", { type: "kv_update", deviceId, entry });
+    return res.json({ ok: true, deviceId, entry });
+  } catch (err) {
+    return res.status(500).json({ error: err.message });
+  }
+});
+
+app.delete("/api/kv/:deviceId/:key", requireDashboardAuth, async (req, res) => {
+  const deviceId = resolveDeviceId(req.params.deviceId);
+  const key = String(req.params.key || "").trim();
+  if (!deviceId || !key) return res.status(400).json({ error: "Invalid deviceId or key." });
+  try {
+    const deleted = await getRedis().hdel(`${REDIS_PREFIX}:device:${deviceId}:kv`, key);
+    io.emit("iot:update", { type: "kv_delete", deviceId, key });
+    return res.json({ ok: true, deleted: Boolean(deleted) });
+  } catch (err) {
+    return res.status(500).json({ error: err.message });
+  }
+});
+
 const server = http.createServer(app);
+const io = new SocketIOServer(server, { cors: { origin: "*" } });
+io.use((socket, next) => {
+  const token = socket.handshake.auth?.token || "";
+  if (!token || !verifyAuthToken(token)) {
+    return next(new Error("Unauthorized"));
+  }
+  return next();
+});
+
 const wss = new WebSocketServer({ server, path: "/ws/telemetry" });
 
 function broadcastTelemetry(payload) {
@@ -586,6 +659,8 @@ function broadcastTelemetry(payload) {
       client.send(msg);
     }
   }
+  io.emit("telemetry", payload);
+  io.emit("iot:update", payload);
 }
 
 server.listen(PORT, HOST, () => {

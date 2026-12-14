@@ -9,6 +9,8 @@
   let authToken = sessionStorage.getItem(TOKEN_KEY) || "";
   let pollTimer = null;
   let ws = null;
+  let socket = null;
+  let kvItems = [];
   let wsReconnectTimer = null;
   let chartPaused = false;
   let activeRange = "1m";
@@ -18,6 +20,7 @@
   let lastOnlineState = null;
   let lastFaultKey = "";
   let lastAdsState = null;
+  let lastRelays = { r1: null, r2: null, r3: null, r4: null };
   let packetCount = 0;
   let commFailures = 0;
   const alerts = [];
@@ -26,11 +29,11 @@
     try {
       const saved = JSON.parse(localStorage.getItem(SETTINGS_KEY) || "{}");
       return {
-        timeoutSec: Math.min(120, Math.max(5, Number(saved.timeoutSec) || 15)),
+        timeoutSec: Math.min(120, Math.max(5, Number(saved.timeoutSec) || 5)),
         pollSec: Math.min(30, Math.max(1, Number(saved.pollSec) || 1)),
       };
     } catch {
-      return { timeoutSec: 15, pollSec: 1 };
+      return { timeoutSec: 5, pollSec: 1 };
     }
   })();
 
@@ -93,9 +96,85 @@
     $("app-shell").classList.remove("hidden");
     if (window.lucide) window.lucide.createIcons();
     initChart();
+    connectSocketIO();
     connectWebSocket();
+    loadKvData();
     startPolling();
   }
+
+  function connectSocketIO() {
+    if (!window.io || (socket && socket.connected)) return;
+    socket = window.io({ auth: { token: authToken } });
+    socket.on("connect", () => {
+      $("perf-ws").textContent = "Socket.IO Connected";
+      setBadge($("perf-ws-badge"), "Socket.IO: Live", "badge-safe");
+    });
+    socket.on("telemetry", (msg) => {
+      if (msg && msg.telemetry) {
+        packetCount += 1;
+        $("perf-pkts").textContent = String(packetCount);
+        renderTelemetry({
+          deviceId: msg.deviceId,
+          online: true,
+          telemetryAgeMs: msg.telemetry.updatedAt ? Math.max(0, Date.now() - msg.telemetry.updatedAt) : 0,
+          telemetry: msg.telemetry,
+          commands: { relay1: Boolean(msg.telemetry.manualRelay1Request), relay3: Boolean(msg.telemetry.manualRelay3Request) },
+          redisConnected: true,
+          serverTime: Date.now(),
+        });
+      }
+    });
+    socket.on("iot:update", (evt) => {
+      if (evt?.type === "kv_update" || evt?.type === "kv_delete") loadKvData();
+    });
+    socket.on("command_ack", (ack) => addAlert("info", `Command ${ack?.command_id || ""} ${ack?.status || "acked"}.`));
+    socket.on("device_offline", () => addAlert("critical", "ESP32 offline."));
+    socket.on("device_online", () => addAlert("info", "ESP32 online."));
+  }
+
+  async function loadKvData() {
+    try {
+      const res = await apiFetch(`/api/kv/${DEVICE_ID}`);
+      if (!res.ok) return;
+      const data = await res.json();
+      kvItems = Array.isArray(data.items) ? data.items : [];
+      renderKvList();
+    } catch {
+      // ignore if Redis unavailable
+    }
+  }
+
+  function renderKvList() {
+    const el = $("kv-list");
+    if (!el) return;
+    const q = ($("kv-search")?.value || "").trim().toLowerCase();
+    const tf = $("kv-type-filter")?.value || "all";
+    const filtered = kvItems.filter((item) => {
+      if (q && !String(item.key).toLowerCase().includes(q)) return false;
+      if (tf !== "all" && item.type !== tf) return false;
+      return true;
+    });
+    if (!filtered.length) {
+      el.innerHTML = '<div class="muted">No matching keys.</div>';
+      return;
+    }
+    el.innerHTML = filtered
+      .map((item) => {
+        const valStr = typeof item.value === "object" ? JSON.stringify(item.value) : String(item.value);
+        return `<div class="kv" style="padding:0.4rem 0;border-bottom:1px solid var(--border);align-items:center">
+          <span><strong>${item.key}</strong> <small class="muted">(${item.type})</small></span>
+          <span class="mono" style="display:flex;gap:0.5rem;align-items:center">${valStr}
+            <button type="button" class="btn btn-danger btn-sm" onclick="window.__delKv('${item.key}')">Del</button>
+          </span>
+        </div>`;
+      })
+      .join("");
+  }
+
+  window.__delKv = async (key) => {
+    await apiFetch(`/api/kv/${DEVICE_ID}/${encodeURIComponent(key)}`, { method: "DELETE" });
+    loadKvData();
+  };
 
   function logout() {
     authToken = "";
@@ -286,12 +365,12 @@
         $(`ov-l${i}-val`).textContent = "--";
         $(`ov-l${i}-trend`).textContent = "Not Connected";
         $(`ov-l${i}-ts`).textContent = tsStr;
-        setBadge($(`ov-l${i}-badge`), "N/C", "badge-neutral");
+        setBadge($(`ov-l${i}-badge`), "DISCONNECTED", "badge-neutral");
         $(`l${i}-volt`).textContent = "--";
         $(`l${i}-bar`).style.width = "0%";
         $(`l${i}-trend`).textContent = "Not Connected";
         $(`l${i}-ts`).textContent = tsStr;
-        setBadge($(`l${i}-status`), "N/C", "badge-neutral");
+        setBadge($(`l${i}-status`), "DISCONNECTED", "badge-neutral");
         continue;
       }
       const v = Number(rawV);
@@ -361,28 +440,27 @@
       faultLines.length ? "badge-fault" : "badge-safe"
     );
 
-    // Motors
-    $("m1-req").textContent = cmds.motor1 ? "ON" : "OFF";
-    $("m1-act").textContent = t.motor1 ? "ON" : "OFF";
-    $("m1-volt").textContent = `${Number(t.voltage1).toFixed(2)} V`;
+    // Motors (Motor 1 follows Relay 1, Motor 2 follows Relay 3)
+    $("m1-req").textContent = cmds.relay1 ? "ON" : "OFF";
+    $("m1-act").textContent = t.r1 ? "RUNNING (ON)" : "STOPPED (OFF)";
+    $("m1-volt").textContent = Number.isFinite(Number(t.voltage1)) ? `${Number(t.voltage1).toFixed(2)} V` : "--";
     $("m1-cmd-ts").textContent = fmtTime(cmds.requestedAt);
-    setBadge(
-      $("m1-prot-badge"),
-      t.safe1 ? "LINE 1 SAFE" : "MOTOR PROTECTION ACTIVE",
-      t.safe1 ? "badge-safe" : "badge-fault"
-    );
+    setBadge($("m1-prot-badge"), t.r1 ? "RELAY 1 ON" : "RELAY 1 OFF", t.r1 ? "badge-safe" : "badge-neutral");
 
-    $("m2-req").textContent = cmds.motor2 ? "ON" : "OFF";
-    $("m2-act").textContent = t.motor2 ? "ON" : "OFF";
-    $("m2-volt").textContent = `${Number(t.voltage2).toFixed(2)} V`;
+    $("m2-req").textContent = cmds.relay3 ? "ON" : "OFF";
+    $("m2-act").textContent = t.r3 ? "RUNNING (ON)" : "STOPPED (OFF)";
+    $("m2-volt").textContent = Number.isFinite(Number(t.voltage2)) ? `${Number(t.voltage2).toFixed(2)} V` : "--";
     $("m2-cmd-ts").textContent = fmtTime(cmds.requestedAt);
-    setBadge(
-      $("m2-prot-badge"),
-      t.safe2 ? "LINE 2 SAFE" : "MOTOR PROTECTION ACTIVE",
-      t.safe2 ? "badge-safe" : "badge-fault"
-    );
+    setBadge($("m2-prot-badge"), t.r3 ? "RELAY 3 ON" : "RELAY 3 OFF", t.r3 ? "badge-safe" : "badge-neutral");
 
     // Relays (R1 & R3 manual, R2 & R4 automatic)
+    ["r1", "r2", "r3", "r4"].forEach((rk, idx) => {
+      const cur = Boolean(t[rk]);
+      if (lastRelays[rk] !== null && lastRelays[rk] !== cur) {
+        addAlert("info", `Relay ${idx + 1} changed to ${cur ? "ON" : "OFF"}.`);
+      }
+      lastRelays[rk] = cur;
+    });
     setBadge($("rc-r1-badge"), t.r1 ? "ON" : "OFF", t.r1 ? "badge-safe" : "badge-neutral");
     $("rc-r1-req").textContent = cmds.relay1 ? "ON" : "OFF";
     setBadge($("rc-r2-badge"), t.r2 ? "ON" : "OFF", t.r2 ? "badge-safe" : "badge-fault");
@@ -476,6 +554,25 @@
     }
   });
 
+  $("kv-search")?.addEventListener("input", renderKvList);
+  $("kv-type-filter")?.addEventListener("change", renderKvList);
+  $("kv-refresh-btn")?.addEventListener("click", loadKvData);
+  $("kv-save-btn")?.addEventListener("click", async () => {
+    const key = ($("kv-new-key")?.value || "").trim();
+    const raw = ($("kv-new-val")?.value || "").trim();
+    if (!key) return;
+    let value = raw;
+    try { value = JSON.parse(raw); } catch { /* keep as string */ }
+    await apiFetch(`/api/kv/${DEVICE_ID}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ key, value }),
+    });
+    $("kv-new-key").value = "";
+    $("kv-new-val").value = "";
+    loadKvData();
+  });
+
   $("logout-btn").addEventListener("click", logout);
 
   async function sendRelayCommand(relay, state) {
@@ -509,8 +606,8 @@
     $("confirm-message").textContent = "Confirm Motor 2 ON command? Local 12V protection on Line 2 remains active.";
     $("confirm-modal").classList.remove("hidden");
   });
-  $("m1-off-btn").addEventListener("click", () => sendMotorCommand("motor1", false));
-  $("m2-off-btn").addEventListener("click", () => sendMotorCommand("motor2", false));
+  $("m1-off-btn").addEventListener("click", () => sendRelayCommand(1, false));
+  $("m2-off-btn").addEventListener("click", () => sendRelayCommand(3, false));
 
   $("confirm-cancel").addEventListener("click", () => {
     pendingConfirmMotor = null;
@@ -520,7 +617,8 @@
     const m = pendingConfirmMotor;
     pendingConfirmMotor = null;
     $("confirm-modal").classList.add("hidden");
-    if (m) sendMotorCommand(m, true);
+    if (m === "motor1") sendRelayCommand(1, true);
+    if (m === "motor2") sendRelayCommand(3, true);
   });
 
   document.querySelectorAll(".range-btn").forEach((btn) => {

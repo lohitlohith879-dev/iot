@@ -254,3 +254,136 @@ async def websocket_telemetry(ws: WebSocket):
             await asyncio.wait_for(ws.receive_text(), timeout=60.0)
     except (WebSocketDisconnect, asyncio.TimeoutError, Exception):
         ws_manager.disconnect(ws)
+
+
+# ============================================================================
+# Dynamic Key-Value, Telemetry, Command Queue & Ack Endpoints
+# ============================================================================
+class KvSetPayload(BaseModel):
+    key: str = Field(..., min_length=1, max_length=64)
+    value: object
+
+
+class CommandQueuePayload(BaseModel):
+    relay: int = Field(..., ge=1, le=4)
+    state: bool
+    ttl_sec: int = Field(default=30, ge=5, le=300)
+
+
+class CommandAckPayload(BaseModel):
+    command_id: str = Field(..., min_length=1, max_length=64)
+    status: str = Field(..., pattern="^(executed|rejected|failed)$")
+    reason: Optional[str] = None
+
+
+@app.post("/api/v1/kv/{device_id}", dependencies=[Depends(verify_internal_key)])
+async def set_kv(device_id: str, payload: KvSetPayload):
+    redis = get_redis()
+    kv_key = f"{REDIS_PREFIX}:device:{device_id}:kv"
+    entry = {
+        "key": payload.key,
+        "value": payload.value,
+        "type": "array" if isinstance(payload.value, list) else type(payload.value).__name__,
+        "updatedAt": int(time.time() * 1000),
+    }
+    await redis.hset(kv_key, payload.key, json.dumps(entry))
+    return {"ok": True, "deviceId": device_id, "entry": entry}
+
+
+@app.get("/api/v1/kv/{device_id}", dependencies=[Depends(verify_internal_key)])
+async def list_kv(device_id: str):
+    redis = get_redis()
+    kv_key = f"{REDIS_PREFIX}:device:{device_id}:kv"
+    raw = await redis.hgetall(kv_key) or {}
+    items = []
+    for k, v in raw.items():
+        parsed = json.loads(v) if isinstance(v, str) else v
+        items.append(parsed if isinstance(parsed, dict) else {"key": k, "value": parsed, "type": type(parsed).__name__})
+    return {"deviceId": device_id, "items": items}
+
+
+@app.get("/api/v1/kv/{device_id}/{key}", dependencies=[Depends(verify_internal_key)])
+async def get_kv_item(device_id: str, key: str):
+    redis = get_redis()
+    kv_key = f"{REDIS_PREFIX}:device:{device_id}:kv"
+    raw = await redis.hget(kv_key, key)
+    if raw is None:
+        raise HTTPException(status_code=404, detail="Key not found.")
+    return json.loads(raw) if isinstance(raw, str) else raw
+
+
+@app.delete("/api/v1/kv/{device_id}/{key}", dependencies=[Depends(verify_internal_key)])
+async def delete_kv_item(device_id: str, key: str):
+    redis = get_redis()
+    kv_key = f"{REDIS_PREFIX}:device:{device_id}:kv"
+    deleted = await redis.hdel(kv_key, key)
+    return {"ok": True, "deleted": bool(deleted)}
+
+
+@app.post("/api/v1/telemetry/{device_id}", dependencies=[Depends(verify_internal_key)])
+async def ingest_telemetry_for_device(device_id: str, body: dict):
+    body["deviceId"] = device_id
+    return await ingest_telemetry(body)
+
+
+@app.post("/api/v1/commands/{device_id}", dependencies=[Depends(verify_internal_key)])
+async def queue_command(device_id: str, payload: CommandQueuePayload):
+    redis = get_redis()
+    now_ms = int(time.time() * 1000)
+    cmd_id = f"cmd_{now_ms}_{payload.relay}"
+    cmd = {
+        "command_id": cmd_id,
+        "deviceId": device_id,
+        "relay": payload.relay,
+        "state": payload.state,
+        "status": "queued",
+        "createdAt": now_ms,
+        "expiresAt": now_ms + payload.ttl_sec * 1000,
+    }
+    q_key = f"{REDIS_PREFIX}:device:{device_id}:cmd_queue"
+    await redis.lpush(q_key, json.dumps(cmd))
+    await redis.expire(q_key, payload.ttl_sec)
+    return {"ok": True, "command": cmd}
+
+
+@app.get("/api/v1/commands/{device_id}/next", dependencies=[Depends(verify_internal_key)])
+async def next_command(device_id: str):
+    redis = get_redis()
+    q_key = f"{REDIS_PREFIX}:device:{device_id}:cmd_queue"
+    raw = await redis.rpop(q_key)
+    if not raw:
+        return {"command": None}
+    cmd = json.loads(raw) if isinstance(raw, str) else raw
+    if int(time.time() * 1000) > int(cmd.get("expiresAt", 0)):
+        return {"command": None, "expired": True}
+    return {"command": cmd}
+
+
+@app.post("/api/v1/commands/{device_id}/ack", dependencies=[Depends(verify_internal_key)])
+async def ack_command(device_id: str, payload: CommandAckPayload):
+    redis = get_redis()
+    ack_key = f"{REDIS_PREFIX}:device:{device_id}:ack:{payload.command_id}"
+    ack_obj = {
+        "command_id": payload.command_id,
+        "deviceId": device_id,
+        "status": payload.status,
+        "reason": payload.reason,
+        "ackedAt": int(time.time() * 1000),
+    }
+    await redis.set(ack_key, json.dumps(ack_obj), ex=3600)
+    return {"ok": True, "ack": ack_obj}
+
+
+@app.get("/api/v1/commands/{device_id}/ack/{command_id}", dependencies=[Depends(verify_internal_key)])
+async def get_command_ack(device_id: str, command_id: str):
+    redis = get_redis()
+    ack_key = f"{REDIS_PREFIX}:device:{device_id}:ack:{command_id}"
+    raw = await redis.get(ack_key)
+    if not raw:
+        return {"found": False, "ack": None}
+    return {"found": True, "ack": json.loads(raw) if isinstance(raw, str) else raw}
+
+
+@app.get("/api/v1/status/{device_id}", dependencies=[Depends(verify_internal_key)])
+async def get_device_status(device_id: str):
+    return await sensor_status(deviceId=device_id)
