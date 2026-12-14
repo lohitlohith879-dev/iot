@@ -184,6 +184,32 @@ app.get("/health", (_req, res) => {
   res.json({ status: "online", timestamp: Date.now() });
 });
 
+app.get("/api/diagnostic", async (req, res) => {
+  const deviceId = resolveDeviceId(req.query.deviceId) || DEFAULT_DEVICE_ID;
+  let redisConnected = false;
+  let lastSeenAt = null;
+  let online = false;
+  try {
+    const redis = getRedis();
+    const raw = await redis.get(keysFor(deviceId).telemetry);
+    redisConnected = true;
+    const t = raw ? (typeof raw === "string" ? JSON.parse(raw) : raw) : null;
+    lastSeenAt = t?.updatedAt || null;
+    online = lastSeenAt !== null && Date.now() - lastSeenAt <= STALE_AFTER_MS;
+  } catch {
+    redisConnected = false;
+  }
+  return res.json({
+    backend: "online",
+    redisConnected,
+    deviceId,
+    deviceRegistered: true,
+    lastSeenAt,
+    online,
+    timestamp: Date.now(),
+  });
+});
+
 app.get("/api/health", async (_req, res) => {
   let redisConnected = false;
   let redisError = null;
@@ -245,12 +271,16 @@ app.post("/api/device/telemetry", requireDeviceKey, async (req, res) => {
       body[key] !== undefined && body[key] !== null
         ? body[key]
         : i === 6
-          ? (body.voltageR1 ?? 0)
+          ? body.voltageR1
           : i === 7
-            ? (body.voltageR2 ?? 0)
+            ? body.voltageR2
             : undefined;
+    if (rawVal === null || rawVal === undefined) {
+      voltages[key] = null;
+      continue;
+    }
     const val = Number(rawVal);
-    if (rawVal === null || rawVal === undefined || !Number.isFinite(val) || val < 0 || val > 50) {
+    if (!Number.isFinite(val) || val < 0 || val > 50) {
       return res.status(400).json({ error: `Invalid ${key} reading.` });
     }
     voltages[key] = Number(val.toFixed(2));
@@ -259,7 +289,7 @@ app.post("/api/device/telemetry", requireDeviceKey, async (req, res) => {
   const voltageR1 = body.voltageR1 !== undefined ? Number(Number(body.voltageR1).toFixed(2)) : voltages.voltage6;
   const voltageR2 = body.voltageR2 !== undefined ? Number(Number(body.voltageR2).toFixed(2)) : voltages.voltage7;
 
-  const requiredBoolFields = ["safe1", "safe2", "safe3", "safe4", "safe5", "r1", "r2", "r3", "r4", "wifiConnected"];
+  const requiredBoolFields = ["r1", "r2", "r3", "r4", "wifiConnected"];
   for (const field of requiredBoolFields) {
     if (typeof body[field] !== "boolean") {
       return res.status(400).json({ error: `Field '${field}' must be a boolean.` });
@@ -272,19 +302,20 @@ app.post("/api/device/telemetry", requireDeviceKey, async (req, res) => {
     ...voltages,
     voltageR1,
     voltageR2,
-    safe1: body.safe1,
-    safe2: body.safe2,
-    safe3: body.safe3,
-    safe4: body.safe4,
-    safe5: body.safe5,
-    safe6: Boolean(body.safe6 ?? body.safeR1 ?? false),
-    safe7: Boolean(body.safe7 ?? body.safeR2 ?? false),
-    safeR1: Boolean(body.safeR1 ?? body.safe6 ?? false),
-    safeR2: Boolean(body.safeR2 ?? body.safe7 ?? false),
+    safe1: typeof body.safe1 === "boolean" ? body.safe1 : null,
+    safe2: typeof body.safe2 === "boolean" ? body.safe2 : null,
+    safe3: typeof body.safe3 === "boolean" ? body.safe3 : null,
+    safe4: typeof body.safe4 === "boolean" ? body.safe4 : null,
+    safe5: typeof body.safe5 === "boolean" ? body.safe5 : null,
+    safe6: typeof body.safe6 === "boolean" ? body.safe6 : (typeof body.safeR1 === "boolean" ? body.safeR1 : null),
+    safe7: typeof body.safe7 === "boolean" ? body.safe7 : (typeof body.safeR2 === "boolean" ? body.safeR2 : null),
+    safeR1: typeof body.safeR1 === "boolean" ? body.safeR1 : (typeof body.safe6 === "boolean" ? body.safe6 : null),
+    safeR2: typeof body.safeR2 === "boolean" ? body.safeR2 : (typeof body.safe7 === "boolean" ? body.safe7 : null),
     r1: body.r1,
     r2: body.r2,
     r3: body.r3,
     r4: body.r4,
+    relay2Auto: Boolean(body.relay2Auto ?? false),
     manualRelay1Request: Boolean(body.manualRelay1Request ?? false),
     manualRelay3Request: Boolean(body.manualRelay3Request ?? false),
     ads1115Connected: Boolean(body.ads1115Connected ?? false),

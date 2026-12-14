@@ -135,7 +135,7 @@
             online: true,
             telemetryAgeMs: ageMs,
             telemetry: msg.telemetry,
-            commands: { motor1: msg.telemetry.motor1, motor2: msg.telemetry.motor2 },
+            commands: { relay1: Boolean(msg.telemetry.manualRelay1Request), relay3: Boolean(msg.telemetry.manualRelay3Request) },
             redisConnected: true,
             serverTime: Date.now(),
           });
@@ -281,7 +281,20 @@
     const faultLines = [];
 
     for (let i = 1; i <= 5; i += 1) {
-      const v = Number(t[`voltage${i}`]);
+      const rawV = t[`voltage${i}`];
+      if (rawV === null || rawV === undefined) {
+        $(`ov-l${i}-val`).textContent = "--";
+        $(`ov-l${i}-trend`).textContent = "Not Connected";
+        $(`ov-l${i}-ts`).textContent = tsStr;
+        setBadge($(`ov-l${i}-badge`), "N/C", "badge-neutral");
+        $(`l${i}-volt`).textContent = "--";
+        $(`l${i}-bar`).style.width = "0%";
+        $(`l${i}-trend`).textContent = "Not Connected";
+        $(`l${i}-ts`).textContent = tsStr;
+        setBadge($(`l${i}-status`), "N/C", "badge-neutral");
+        continue;
+      }
+      const v = Number(rawV);
       const safe = Boolean(t[`safe${i}`]);
       if (safe) healthyCount += 1;
       else faultLines.push(`L${i}`);
@@ -392,7 +405,10 @@
     updateChart(data.history || []);
   }
 
-  async function pollTelemetry() {
+  async function pollTelemetry(force = false) {
+    if (!force && ws && ws.readyState === WebSocket.OPEN) {
+      return;
+    }
     try {
       const res = await apiFetch(`/api/telemetry?deviceId=${DEVICE_ID}&range=${activeRange}`);
       const data = await res.json();
