@@ -1,13 +1,14 @@
+import asyncio
 import hmac
 import json
 import os
 import time
-from typing import Optional
+from typing import Optional, Set
 
 from dotenv import load_dotenv
-from fastapi import Depends, FastAPI, Header, HTTPException, Query
+from fastapi import Depends, FastAPI, Header, HTTPException, Query, WebSocket, WebSocketDisconnect
 from pydantic import BaseModel, Field
-from upstash_redis import Redis
+from upstash_redis.asyncio import Redis
 
 load_dotenv()
 
@@ -18,19 +19,25 @@ TELEMETRY_TTL_SEC = 86400
 
 app = FastAPI(
     title="Five-Line Voltage & Motor Protection FastAPI Service",
-    version="1.0.0",
+    version="2.0.0",
 )
+
+# Reusable async Upstash Redis client (connection-pooled via httpx)
+_redis_client: Optional[Redis] = None
 
 
 def get_redis() -> Redis:
-    url = os.getenv("UPSTASH_REDIS_REST_URL", "").strip()
-    token = os.getenv("UPSTASH_REDIS_REST_TOKEN", "").strip()
-    if not url or not token:
-        raise HTTPException(
-            status_code=503,
-            detail="Upstash Redis environment variables are not configured.",
-        )
-    return Redis(url=url, token=token)
+    global _redis_client
+    if _redis_client is None:
+        url = os.getenv("UPSTASH_REDIS_REST_URL", "").strip()
+        token = os.getenv("UPSTASH_REDIS_REST_TOKEN", "").strip()
+        if not url or not token:
+            raise HTTPException(
+                status_code=503,
+                detail="Upstash Redis environment variables are not configured.",
+            )
+        _redis_client = Redis(url=url, token=token)
+    return _redis_client
 
 
 def verify_internal_key(x_fastapi_key: Optional[str] = Header(default=None)) -> None:
@@ -41,108 +48,137 @@ def verify_internal_key(x_fastapi_key: Optional[str] = Header(default=None)) -> 
         raise HTTPException(status_code=401, detail="Invalid FastAPI API key.")
 
 
-class TelemetryPayload(BaseModel):
-    deviceId: str = Field(..., min_length=3, max_length=64)
-    voltage1: float = Field(..., ge=0.0, le=MAX_SAFE_VOLTAGE)
-    voltage2: float = Field(..., ge=0.0, le=MAX_SAFE_VOLTAGE)
-    voltage3: float = Field(..., ge=0.0, le=MAX_SAFE_VOLTAGE)
-    voltage4: float = Field(..., ge=0.0, le=MAX_SAFE_VOLTAGE)
-    voltage5: float = Field(..., ge=0.0, le=MAX_SAFE_VOLTAGE)
-    safe1: bool
-    safe2: bool
-    safe3: bool
-    safe4: bool
-    safe5: bool
-    r1: bool
-    r2: bool
-    r3: bool
-    r4: bool
+class VoltagesObj(BaseModel):
+    line1: float = Field(..., ge=0.0, le=MAX_SAFE_VOLTAGE)
+    line2: float = Field(..., ge=0.0, le=MAX_SAFE_VOLTAGE)
+    line3: float = Field(..., ge=0.0, le=MAX_SAFE_VOLTAGE)
+    line4: float = Field(..., ge=0.0, le=MAX_SAFE_VOLTAGE)
+    line5: float = Field(..., ge=0.0, le=MAX_SAFE_VOLTAGE)
+
+
+class MotorsObj(BaseModel):
     motor1: bool
     motor2: bool
-    wifiConnected: bool
+
+
+class RelaysObj(BaseModel):
+    relay1: bool
+    relay2: bool
+    relay3: bool
+    relay4: bool
+
+
+class NestedTelemetryPayload(BaseModel):
+    device_id: str = Field(..., min_length=3, max_length=64)
+    timestamp: Optional[int] = 0
+    voltages: VoltagesObj
+    motors: MotorsObj
+    relays: RelaysObj
+    wifiConnected: bool = True
     uptime: Optional[int] = None
 
 
-def analyze_telemetry(payload: dict) -> dict:
-    lines = []
-    abnormal_lines = []
-    for i in range(1, 6):
-        v = float(payload.get(f"voltage{i}", 0.0))
-        reported_safe = bool(payload.get(f"safe{i}", False))
-        threshold_safe = MIN_SAFE_VOLTAGE <= v <= MAX_SAFE_VOLTAGE
-        is_abnormal = not (reported_safe and threshold_safe)
-        if is_abnormal:
-            abnormal_lines.append(f"Line {i}")
-        lines.append({
-            "line": i,
-            "voltage": round(v, 2),
-            "safe": not is_abnormal,
-            "status": "SAFE" if not is_abnormal else "FAULT",
-        })
+class ConnectionManager:
+    def __init__(self) -> None:
+        self.active: Set[WebSocket] = set()
 
-    m1_actual = bool(payload.get("motor1", False))
-    m2_actual = bool(payload.get("motor2", False))
-    l1_safe = lines[0]["safe"]
-    l2_safe = lines[1]["safe"]
+    async def connect(self, ws: WebSocket) -> None:
+        await ws.accept()
+        self.active.add(ws)
 
+    def disconnect(self, ws: WebSocket) -> None:
+        self.active.discard(ws)
+
+    async def broadcast(self, message: dict) -> None:
+        if not self.active:
+            return
+        payload = json.dumps(message)
+        stale = []
+        for ws in list(self.active):
+            try:
+                await ws.send_text(payload)
+            except Exception:
+                stale.append(ws)
+        for ws in stale:
+            self.active.discard(ws)
+
+
+ws_manager = ConnectionManager()
+
+
+def normalize_telemetry(body: dict) -> dict:
+    # Support both nested {device_id, voltages, motors, relays} and flat {deviceId, voltage1..5, ...}
+    if "voltages" in body and isinstance(body["voltages"], dict):
+        v = body["voltages"]
+        m = body.get("motors") or {}
+        r = body.get("relays") or {}
+        device_id = str(body.get("device_id") or body.get("deviceId") or "esp32-dual-line-01")
+        v_list = [round(float(v.get(f"line{i}", 0.0)), 2) for i in range(1, 6)]
+        safes = [MIN_SAFE_VOLTAGE <= val <= MAX_SAFE_VOLTAGE for val in v_list]
+        return {
+            "deviceId": device_id,
+            "voltage1": v_list[0],
+            "voltage2": v_list[1],
+            "voltage3": v_list[2],
+            "voltage4": v_list[3],
+            "voltage5": v_list[4],
+            "safe1": safes[0],
+            "safe2": safes[1],
+            "safe3": safes[2],
+            "safe4": safes[3],
+            "safe5": safes[4],
+            "r1": bool(r.get("relay1", False)),
+            "r2": bool(r.get("relay2", False)),
+            "r3": bool(r.get("relay3", False)),
+            "r4": bool(r.get("relay4", False)),
+            "motor1": bool(m.get("motor1", False)),
+            "motor2": bool(m.get("motor2", False)),
+            "wifiConnected": bool(body.get("wifiConnected", True)),
+            "uptime": body.get("uptime"),
+        }
+
+    device_id = str(body.get("deviceId") or body.get("device_id") or "esp32-dual-line-01")
+    v_list = [round(float(body.get(f"voltage{i}", 0.0)), 2) for i in range(1, 6)]
+    safes = [bool(body.get(f"safe{i}", MIN_SAFE_VOLTAGE <= v_list[i - 1] <= MAX_SAFE_VOLTAGE)) for i in range(1, 6)]
     return {
-        "minSafeVoltage": MIN_SAFE_VOLTAGE,
-        "healthyLines": sum(1 for item in lines if item["safe"]),
-        "abnormalLines": abnormal_lines,
-        "lines": lines,
-        "motors": {
-            "motor1": {
-                "active": m1_actual,
-                "protectionTripped": not l1_safe,
-                "status": "PROTECTION_ACTIVE" if not l1_safe else ("RUNNING" if m1_actual else "STOPPED"),
-            },
-            "motor2": {
-                "active": m2_actual,
-                "protectionTripped": not l2_safe,
-                "status": "PROTECTION_ACTIVE" if not l2_safe else ("RUNNING" if m2_actual else "STOPPED"),
-            },
-        },
-        "relays": {
-            "r1": bool(payload.get("r1", False)),
-            "r2": bool(payload.get("r2", False)),
-            "r3": bool(payload.get("r3", False)),
-            "r4": bool(payload.get("r4", False)),
-        },
+        "deviceId": device_id,
+        "voltage1": v_list[0],
+        "voltage2": v_list[1],
+        "voltage3": v_list[2],
+        "voltage4": v_list[3],
+        "voltage5": v_list[4],
+        "safe1": safes[0],
+        "safe2": safes[1],
+        "safe3": safes[2],
+        "safe4": safes[3],
+        "safe5": safes[4],
+        "r1": bool(body.get("r1", False)),
+        "r2": bool(body.get("r2", False)),
+        "r3": bool(body.get("r3", False)),
+        "r4": bool(body.get("r4", False)),
+        "motor1": bool(body.get("motor1", False)),
+        "motor2": bool(body.get("motor2", False)),
+        "wifiConnected": bool(body.get("wifiConnected", True)),
+        "uptime": body.get("uptime"),
     }
 
 
 @app.get("/health")
-def health():
-    redis_connected = False
-    redis_error = None
-    try:
-        get_redis().ping()
-        redis_connected = True
-    except Exception as exc:
-        redis_error = str(exc)
-
-    return {
-        "service": "fastapi",
-        "status": "online",
-        "redisConnected": redis_connected,
-        "redisError": redis_error,
-        "minSafeVoltage": MIN_SAFE_VOLTAGE,
-        "timestamp": int(time.time() * 1000),
-    }
+async def health():
+    return {"service": "fastapi", "status": "online", "timestamp": int(time.time() * 1000)}
 
 
 @app.post("/api/v1/telemetry", dependencies=[Depends(verify_internal_key)])
-def ingest_telemetry(payload: TelemetryPayload):
+async def ingest_telemetry(body: dict):
+    t_start = time.perf_counter()
     redis = get_redis()
     now_ms = int(time.time() * 1000)
-    data = payload.model_dump()
+    data = normalize_telemetry(body)
     data["updatedAt"] = now_ms
-    analysis = analyze_telemetry(data)
+    device_id = data["deviceId"]
 
-    t_key = f"{REDIS_PREFIX}:device:{payload.deviceId}:telemetry"
-    h_key = f"{REDIS_PREFIX}:device:{payload.deviceId}:history"
-    a_key = f"{REDIS_PREFIX}:device:{payload.deviceId}:analysis"
-
+    t_key = f"{REDIS_PREFIX}:device:{device_id}:telemetry"
+    h_key = f"{REDIS_PREFIX}:device:{device_id}:history"
     history_entry = {
         "ts": now_ms,
         "voltage1": data["voltage1"],
@@ -152,33 +188,69 @@ def ingest_telemetry(payload: TelemetryPayload):
         "voltage5": data["voltage5"],
     }
 
-    redis.set(t_key, json.dumps(data), ex=TELEMETRY_TTL_SEC)
-    redis.set(a_key, json.dumps(analysis), ex=TELEMETRY_TTL_SEC)
-    redis.lpush(h_key, json.dumps(history_entry))
-    redis.ltrim(h_key, 0, 1799)
-    redis.expire(h_key, TELEMETRY_TTL_SEC)
+    r_start = time.perf_counter()
+    pipe = redis.pipeline()
+    pipe.set(t_key, json.dumps(data), ex=TELEMETRY_TTL_SEC)
+    pipe.lpush(h_key, json.dumps(history_entry))
+    pipe.ltrim(h_key, 0, 1799)
+    pipe.expire(h_key, TELEMETRY_TTL_SEC)
+    await pipe.exec()
+    redis_ms = round((time.perf_counter() - r_start) * 1000, 2)
+    proc_ms = round((time.perf_counter() - t_start) * 1000, 2)
 
-    return {"ok": True, "deviceId": payload.deviceId, "updatedAt": now_ms, "analysis": analysis}
-
-
-@app.get("/api/v1/analysis", dependencies=[Depends(verify_internal_key)])
-def get_analysis(deviceId: str = Query(..., min_length=3, max_length=64)):
-    redis = get_redis()
-    t_key = f"{REDIS_PREFIX}:device:{deviceId}:telemetry"
-    h_key = f"{REDIS_PREFIX}:device:{deviceId}:history"
-
-    raw_t = redis.get(t_key)
-    if not raw_t:
-        return {"deviceId": deviceId, "available": False, "analysis": None, "historyCount": 0}
-
-    telemetry = json.loads(raw_t) if isinstance(raw_t, str) else raw_t
-    analysis = analyze_telemetry(telemetry)
-    raw_hist = redis.lrange(h_key, 0, 59) or []
+    await ws_manager.broadcast({
+        "type": "telemetry",
+        "deviceId": device_id,
+        "telemetry": data,
+        "metrics": {"processingMs": proc_ms, "redisMs": redis_ms},
+    })
 
     return {
-        "deviceId": deviceId,
-        "available": True,
-        "analysis": analysis,
-        "historyCount": len(raw_hist),
-        "updatedAt": telemetry.get("updatedAt"),
+        "ok": True,
+        "deviceId": device_id,
+        "updatedAt": now_ms,
+        "processingMs": proc_ms,
+        "redisMs": redis_ms,
     }
+
+
+@app.get("/api/v1/sensor-status", dependencies=[Depends(verify_internal_key)])
+async def sensor_status(deviceId: str = Query(..., min_length=3, max_length=64)):
+    t_start = time.perf_counter()
+    redis = get_redis()
+    t_key = f"{REDIS_PREFIX}:device:{deviceId}:telemetry"
+    r_start = time.perf_counter()
+    raw = await redis.get(t_key)
+    redis_ms = round((time.perf_counter() - r_start) * 1000, 2)
+    proc_ms = round((time.perf_counter() - t_start) * 1000, 2)
+
+    if not raw:
+        return {
+            "deviceId": deviceId,
+            "online": False,
+            "telemetry": None,
+            "telemetryAgeMs": None,
+            "processingMs": proc_ms,
+            "redisMs": redis_ms,
+        }
+
+    telemetry = json.loads(raw) if isinstance(raw, str) else raw
+    age_ms = int(time.time() * 1000) - int(telemetry.get("updatedAt", 0))
+    return {
+        "deviceId": deviceId,
+        "online": age_ms <= 15000,
+        "telemetry": telemetry,
+        "telemetryAgeMs": age_ms,
+        "processingMs": proc_ms,
+        "redisMs": redis_ms,
+    }
+
+
+@app.websocket("/ws/telemetry")
+async def websocket_telemetry(ws: WebSocket):
+    await ws_manager.connect(ws)
+    try:
+        while True:
+            await asyncio.wait_for(ws.receive_text(), timeout=60.0)
+    except (WebSocketDisconnect, asyncio.TimeoutError, Exception):
+        ws_manager.disconnect(ws)

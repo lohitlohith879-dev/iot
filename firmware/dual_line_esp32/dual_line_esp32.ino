@@ -132,7 +132,7 @@ const int ADC_SAMPLES = 24;
 #define SENSOR4_PIN 39 // ADC1_CH3 (VN)
 #define SENSOR5_PIN 14 // Adjust to your 5th voltage sensor pin
 
-const unsigned long TELEMETRY_INTERVAL_MS = 2000UL;
+const unsigned long TELEMETRY_INTERVAL_MS = 1000UL;
 const unsigned long COMMAND_INTERVAL_MS = 1000UL;
 const unsigned long WIFI_CHECK_MS = 10000UL;
 

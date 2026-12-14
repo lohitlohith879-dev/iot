@@ -8,13 +8,18 @@
 
   let authToken = sessionStorage.getItem(TOKEN_KEY) || "";
   let pollTimer = null;
+  let ws = null;
+  let wsReconnectTimer = null;
   let chartPaused = false;
   let activeRange = "1m";
   let pendingConfirmMotor = null;
   let voltageChart = null;
-  let prevVoltages = [null, null, null, null, null];
+  let prevVoltages = [null, null, null, null, null, null, null];
   let lastOnlineState = null;
   let lastFaultKey = "";
+  let lastAdsState = null;
+  let packetCount = 0;
+  let commFailures = 0;
   const alerts = [];
 
   const settings = (() => {
@@ -22,10 +27,10 @@
       const saved = JSON.parse(localStorage.getItem(SETTINGS_KEY) || "{}");
       return {
         timeoutSec: Math.min(120, Math.max(5, Number(saved.timeoutSec) || 15)),
-        pollSec: Math.min(30, Math.max(2, Number(saved.pollSec) || 2)),
+        pollSec: Math.min(30, Math.max(1, Number(saved.pollSec) || 1)),
       };
     } catch {
-      return { timeoutSec: 15, pollSec: 2 };
+      return { timeoutSec: 15, pollSec: 1 };
     }
   })();
 
@@ -88,6 +93,7 @@
     $("app-shell").classList.remove("hidden");
     if (window.lucide) window.lucide.createIcons();
     initChart();
+    connectWebSocket();
     startPolling();
   }
 
@@ -95,20 +101,73 @@
     authToken = "";
     sessionStorage.removeItem(TOKEN_KEY);
     if (pollTimer) clearInterval(pollTimer);
+    if (wsReconnectTimer) clearTimeout(wsReconnectTimer);
+    if (ws) {
+      ws.close();
+      ws = null;
+    }
     $("app-shell").classList.add("hidden");
     $("login-overlay").classList.remove("hidden");
+  }
+
+  function connectWebSocket() {
+    if (ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)) {
+      return;
+    }
+    const proto = location.protocol === "https:" ? "wss:" : "ws:";
+    ws = new WebSocket(`${proto}//${location.host}/ws/telemetry`);
+    ws.onopen = () => {
+      $("perf-ws").textContent = "Connected";
+      setBadge($("perf-ws-badge"), "WS: Connected", "badge-safe");
+    };
+    ws.onmessage = (evt) => {
+      try {
+        const msg = JSON.parse(evt.data);
+        if (msg.type === "telemetry" && msg.telemetry) {
+          packetCount += 1;
+          $("perf-pkts").textContent = String(packetCount);
+          if (msg.metrics?.processingMs != null) $("perf-proc").textContent = `${msg.metrics.processingMs} ms`;
+          if (msg.metrics?.redisMs != null) $("perf-redis").textContent = `${msg.metrics.redisMs} ms`;
+          const ageMs = msg.telemetry.updatedAt ? Math.max(0, Date.now() - msg.telemetry.updatedAt) : 0;
+          $("perf-age").textContent = `${(ageMs / 1000).toFixed(1)} s`;
+          renderTelemetry({
+            deviceId: msg.deviceId,
+            online: true,
+            telemetryAgeMs: ageMs,
+            telemetry: msg.telemetry,
+            commands: { motor1: msg.telemetry.motor1, motor2: msg.telemetry.motor2 },
+            redisConnected: true,
+            serverTime: Date.now(),
+          });
+        }
+      } catch {
+        // ignore malformed frame
+      }
+    };
+    ws.onclose = () => {
+      ws = null;
+      $("perf-ws").textContent = "Reconnecting...";
+      setBadge($("perf-ws-badge"), "WS: Fallback HTTP", "badge-neutral");
+      if (authToken) {
+        wsReconnectTimer = setTimeout(connectWebSocket, 3000);
+      }
+    };
+    ws.onerror = () => {
+      if (ws) ws.close();
+    };
   }
 
   function initChart() {
     if (voltageChart) return;
     const ctx = $("voltage-chart").getContext("2d");
-    const colors = ["#38bdf8", "#22c55e", "#a855f7", "#f59e0b", "#ec4899"];
+    const colors = ["#38bdf8", "#22c55e", "#a855f7", "#f59e0b", "#ec4899", "#14b8a6", "#f97316"];
+    const labels = ["Line 1 (V)", "Line 2 (V)", "Line 3 (V)", "Line 4 (V)", "Line 5 (V)", "LINE R1 (V)", "LINE R2 (V)"];
     voltageChart = new Chart(ctx, {
       type: "line",
       data: {
         labels: [],
-        datasets: [1, 2, 3, 4, 5].map((n, idx) => ({
-          label: `Line ${n} (V)`,
+        datasets: labels.map((lbl, idx) => ({
+          label: lbl,
           data: [],
           borderColor: colors[idx],
           backgroundColor: "transparent",
@@ -154,7 +213,7 @@
   function updateChart(history) {
     if (!voltageChart || chartPaused) return;
     voltageChart.data.labels = history.map((h) => fmtTime(h.ts));
-    for (let i = 1; i <= 5; i += 1) {
+    for (let i = 1; i <= 7; i += 1) {
       voltageChart.data.datasets[i - 1].data = history.map((h) => h[`voltage${i}`] ?? null);
     }
     voltageChart.update("none");
@@ -258,11 +317,34 @@
     $("l1-r1").textContent = t.r1 ? "ON" : "OFF";
     $("l2-r3").textContent = t.r3 ? "ON" : "OFF";
     $("ov-healthy-val").textContent = String(healthyCount);
-    $("ov-motors-val").textContent = String((t.motor1 ? 1 : 0) + (t.motor2 ? 1 : 0));
-    $("ov-motors-sub").textContent = `M1: ${t.motor1 ? "ON" : "OFF"} · M2: ${t.motor2 ? "ON" : "OFF"}`;
+    $("ov-ads-val").textContent = t.ads1115Connected ? "Connected" : "Disconnected";
+    $("ov-ads-sub").textContent = t.ads1115Connected ? "R1 & R2 Active" : "ADS1115 Offline";
+    if (lastAdsState !== false && t.ads1115Connected === false) {
+      addAlert("critical", "ADS1115 ADC disconnected!");
+    }
+    lastAdsState = t.ads1115Connected;
+
+    // LINE R1 & LINE R2
+    const r1v = Number(t.voltageR1 ?? t.voltage6);
+    const r2v = Number(t.voltageR2 ?? t.voltage7);
+    const r1s = Boolean(t.safeR1 ?? t.safe6);
+    const r2s = Boolean(t.safeR2 ?? t.safe7);
+    if (r1s) healthyCount += 1;
+    else faultLines.push("R1");
+    if (r2s) healthyCount += 1;
+    else faultLines.push("R2");
+    $("ov-healthy-val").textContent = String(healthyCount);
+
+    $("ov-r1-val").textContent = Number.isFinite(r1v) ? r1v.toFixed(2) : "--";
+    $("ov-r1-ts").textContent = tsStr;
+    setBadge($("ov-r1-badge"), r1s ? "SAFE" : "FAULT", r1s ? "badge-safe" : "badge-fault");
+    $("ov-r2-val").textContent = Number.isFinite(r2v) ? r2v.toFixed(2) : "--";
+    $("ov-r2-ts").textContent = tsStr;
+    setBadge($("ov-r2-badge"), r2s ? "SAFE" : "FAULT", r2s ? "badge-safe" : "badge-fault");
+
     setBadge(
       $("overview-condition"),
-      faultLines.length ? `FAULT (${faultLines.join(", ")})` : "ALL 5 LINES SAFE",
+      faultLines.length ? `FAULT (${faultLines.join(", ")})` : "ALL 7 LINES SAFE",
       faultLines.length ? "badge-fault" : "badge-safe"
     );
 
@@ -287,18 +369,15 @@
       t.safe2 ? "badge-safe" : "badge-fault"
     );
 
-    // Relays
-    const relayMap = [
-      ["r1", t.safe1 ? "Normal" : "Tripped"],
-      ["r2", t.safe1 ? "Ready" : "Blocked"],
-      ["r3", t.safe2 ? "Normal" : "Tripped"],
-      ["r4", t.safe2 ? "Ready" : "Blocked"],
-    ];
-    relayMap.forEach(([key, prot]) => {
-      const on = Boolean(t[key]);
-      setBadge($(`rc-${key}-badge`), on ? "ON" : "OFF", on ? "badge-safe" : "badge-neutral");
-      $(`rc-${key}-prot`).textContent = prot;
-    });
+    // Relays (R1 & R3 manual, R2 & R4 automatic)
+    setBadge($("rc-r1-badge"), t.r1 ? "ON" : "OFF", t.r1 ? "badge-safe" : "badge-neutral");
+    $("rc-r1-req").textContent = cmds.relay1 ? "ON" : "OFF";
+    setBadge($("rc-r2-badge"), t.r2 ? "ON" : "OFF", t.r2 ? "badge-safe" : "badge-fault");
+    $("rc-r2-prot").textContent = r1s ? "R1 >= 12V" : "R1 < 12V (OFF)";
+    setBadge($("rc-r3-badge"), t.r3 ? "ON" : "OFF", t.r3 ? "badge-safe" : "badge-neutral");
+    $("rc-r3-req").textContent = cmds.relay3 ? "ON" : "OFF";
+    setBadge($("rc-r4-badge"), t.r4 ? "ON" : "OFF", t.r4 ? "badge-safe" : "badge-fault");
+    $("rc-r4-prot").textContent = r2s ? "R2 >= 12V" : "R2 < 12V (OFF)";
 
     // System Health
     $("sh-online").textContent = "Online";
@@ -318,8 +397,16 @@
       const res = await apiFetch(`/api/telemetry?deviceId=${DEVICE_ID}&range=${activeRange}`);
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || "Telemetry error");
+      packetCount += 1;
+      $("perf-pkts").textContent = String(packetCount);
+      $("perf-dash").textContent = `${settings.pollSec * 1000} ms`;
+      if (data.telemetryAgeMs != null) {
+        $("perf-age").textContent = `${(data.telemetryAgeMs / 1000).toFixed(1)} s`;
+      }
       renderTelemetry(data);
     } catch (err) {
+      commFailures += 1;
+      $("perf-fails").textContent = String(commFailures);
       $("sh-backend").textContent = "Error";
       addAlert("warning", `Telemetry fetch failed: ${err.message}`);
     }
@@ -374,6 +461,27 @@
   });
 
   $("logout-btn").addEventListener("click", logout);
+
+  async function sendRelayCommand(relay, state) {
+    try {
+      const res = await apiFetch("/api/command", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ deviceId: DEVICE_ID, relay, state }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "Command rejected");
+      addAlert("info", `Relay ${relay} command sent: ${state ? "ON" : "OFF"}.`);
+      pollTelemetry();
+    } catch (err) {
+      addAlert("warning", `Relay ${relay} command failed: ${err.message}`);
+    }
+  }
+
+  $("r1-on-btn").addEventListener("click", () => sendRelayCommand(1, true));
+  $("r1-off-btn").addEventListener("click", () => sendRelayCommand(1, false));
+  $("r3-on-btn").addEventListener("click", () => sendRelayCommand(3, true));
+  $("r3-off-btn").addEventListener("click", () => sendRelayCommand(3, false));
 
   $("m1-on-btn").addEventListener("click", () => {
     pendingConfirmMotor = "motor1";

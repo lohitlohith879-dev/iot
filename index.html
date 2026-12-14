@@ -189,17 +189,35 @@
               <div class="kpi-val"><span id="ov-l5-val" class="mono">--</span><span class="unit">V</span></div>
               <div class="kpi-foot"><span id="ov-l5-trend">Trend: --</span><span id="ov-l5-ts" class="mono">--</span></div>
             </div>
+
+            <div class="kpi-card">
+              <div class="kpi-top">
+                <span class="kpi-label">LINE R1 (ADS A0)</span>
+                <span id="ov-r1-badge" class="badge badge-neutral">--</span>
+              </div>
+              <div class="kpi-val"><span id="ov-r1-val" class="mono">--</span><span class="unit">V</span></div>
+              <div class="kpi-foot"><span id="ov-r1-trend">Trend: --</span><span id="ov-r1-ts" class="mono">--</span></div>
+            </div>
+
+            <div class="kpi-card">
+              <div class="kpi-top">
+                <span class="kpi-label">LINE R2 (ADS A1)</span>
+                <span id="ov-r2-badge" class="badge badge-neutral">--</span>
+              </div>
+              <div class="kpi-val"><span id="ov-r2-val" class="mono">--</span><span class="unit">V</span></div>
+              <div class="kpi-foot"><span id="ov-r2-trend">Trend: --</span><span id="ov-r2-ts" class="mono">--</span></div>
+            </div>
           </div>
 
           <div class="kpi-grid-3">
             <div class="kpi-card">
-              <div class="kpi-top"><span class="kpi-label">Active Motors</span><i data-lucide="cog"></i></div>
-              <div class="kpi-val"><span id="ov-motors-val" class="mono">--</span><span class="unit">/ 2</span></div>
-              <div class="kpi-foot"><span id="ov-motors-sub">Awaiting ESP32</span></div>
+              <div class="kpi-top"><span class="kpi-label">ADS1115 ADC</span><i data-lucide="cpu"></i></div>
+              <div class="kpi-val kpi-val-sm"><span id="ov-ads-val">--</span></div>
+              <div class="kpi-foot"><span id="ov-ads-sub">R1 &amp; R2 Channels</span></div>
             </div>
             <div class="kpi-card">
               <div class="kpi-top"><span class="kpi-label">Healthy Lines</span><i data-lucide="shield-check"></i></div>
-              <div class="kpi-val"><span id="ov-healthy-val" class="mono">--</span><span class="unit">/ 5</span></div>
+              <div class="kpi-val"><span id="ov-healthy-val" class="mono">--</span><span class="unit">/ 7</span></div>
               <div class="kpi-foot"><span>Min Safe: 12.0 V</span></div>
             </div>
             <div class="kpi-card">
@@ -317,29 +335,39 @@
         <!-- 4. Relay Status -->
         <section id="sec-relays" class="section">
           <div class="section-head">
-            <h2>Four Relay Status Indicators</h2>
-            <span class="muted">Active-LOW Hardware Telemetry</span>
+            <h2>Four Relay Status &amp; Control</h2>
+            <span class="muted">R1 &amp; R3: Manual · R2 &amp; R4: Automatic 12V Protection</span>
           </div>
           <div class="relay-grid">
             <div class="relay-card">
               <div class="relay-top"><span class="relay-id">Relay 1</span><span id="rc-r1-badge" class="badge badge-neutral">--</span></div>
-              <div class="relay-name">Line 1 Protection</div>
-              <div class="relay-pin mono">GPIO 18 · <span id="rc-r1-prot">--</span></div>
+              <div class="relay-name">Manual Control</div>
+              <div class="relay-pin mono">Req: <span id="rc-r1-req">--</span></div>
+              <div class="btn-row" style="margin-top:0.75rem">
+                <button id="r1-on-btn" class="btn btn-success btn-sm" type="button">ON</button>
+                <button id="r1-off-btn" class="btn btn-danger btn-sm" type="button">OFF</button>
+              </div>
             </div>
             <div class="relay-card">
               <div class="relay-top"><span class="relay-id">Relay 2</span><span id="rc-r2-badge" class="badge badge-neutral">--</span></div>
-              <div class="relay-name">Motor 1</div>
-              <div class="relay-pin mono">GPIO 19 · <span id="rc-r2-prot">--</span></div>
+              <div class="relay-name">Auto Protection (LINE R1)</div>
+              <div class="relay-pin mono">AUTOMATIC · <span id="rc-r2-prot">--</span></div>
+              <div style="margin-top:0.75rem"><span class="badge badge-neutral">READ-ONLY</span></div>
             </div>
             <div class="relay-card">
               <div class="relay-top"><span class="relay-id">Relay 3</span><span id="rc-r3-badge" class="badge badge-neutral">--</span></div>
-              <div class="relay-name">Line 2 Protection</div>
-              <div class="relay-pin mono">GPIO 32 · <span id="rc-r3-prot">--</span></div>
+              <div class="relay-name">Manual Control</div>
+              <div class="relay-pin mono">Req: <span id="rc-r3-req">--</span></div>
+              <div class="btn-row" style="margin-top:0.75rem">
+                <button id="r3-on-btn" class="btn btn-success btn-sm" type="button">ON</button>
+                <button id="r3-off-btn" class="btn btn-danger btn-sm" type="button">OFF</button>
+              </div>
             </div>
             <div class="relay-card">
               <div class="relay-top"><span class="relay-id">Relay 4</span><span id="rc-r4-badge" class="badge badge-neutral">--</span></div>
-              <div class="relay-name">Motor 2</div>
-              <div class="relay-pin mono">GPIO 33 · <span id="rc-r4-prot">--</span></div>
+              <div class="relay-name">Auto Protection (LINE R2)</div>
+              <div class="relay-pin mono">AUTOMATIC · <span id="rc-r4-prot">--</span></div>
+              <div style="margin-top:0.75rem"><span class="badge badge-neutral">READ-ONLY</span></div>
             </div>
           </div>
         </section>
@@ -395,6 +423,22 @@
               <div class="kv"><span>Active Faults</span><strong id="sh-faults" class="mono">--</strong></div>
               <div class="kv"><span>System Uptime</span><strong id="sh-uptime" class="mono">--</strong></div>
               <div class="kv"><span>Redis Storage</span><strong id="sh-redis" class="mono">--</strong></div>
+            </div>
+          </div>
+          <div class="section-head" style="margin-top:1.5rem">
+            <h2>Performance Monitoring</h2>
+            <span id="perf-ws-badge" class="badge badge-neutral">WS: Connecting</span>
+          </div>
+          <div class="panel">
+            <div class="health-grid">
+              <div class="kv"><span>ESP32 Tx Interval</span><strong class="mono">1000 ms</strong></div>
+              <div class="kv"><span>Backend Processing</span><strong id="perf-proc" class="mono">--</strong></div>
+              <div class="kv"><span>Redis Response</span><strong id="perf-redis" class="mono">--</strong></div>
+              <div class="kv"><span>Dashboard Refresh</span><strong id="perf-dash" class="mono">1000 ms</strong></div>
+              <div class="kv"><span>Latest Telemetry Age</span><strong id="perf-age" class="mono">--</strong></div>
+              <div class="kv"><span>WebSocket Status</span><strong id="perf-ws" class="mono">--</strong></div>
+              <div class="kv"><span>Received Packets</span><strong id="perf-pkts" class="mono">0</strong></div>
+              <div class="kv"><span>Comm Failures</span><strong id="perf-fails" class="mono">0</strong></div>
             </div>
           </div>
         </section>

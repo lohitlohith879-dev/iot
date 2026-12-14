@@ -1,10 +1,12 @@
 import "dotenv/config";
 import crypto from "node:crypto";
+import http from "node:http";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { Redis } from "@upstash/redis";
 import cors from "cors";
 import express from "express";
+import { WebSocketServer } from "ws";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -178,6 +180,10 @@ app.get("/app.js", (_req, res) => {
 // ============================================================================
 // Public Health & Auth Routes
 // ============================================================================
+app.get("/health", (_req, res) => {
+  res.json({ status: "online", timestamp: Date.now() });
+});
+
 app.get("/api/health", async (_req, res) => {
   let redisConnected = false;
   let redisError = null;
@@ -233,20 +239,25 @@ app.post("/api/device/telemetry", requireDeviceKey, async (req, res) => {
   }
 
   const voltages = {};
-  for (let i = 1; i <= 5; i += 1) {
+  for (let i = 1; i <= 7; i += 1) {
     const key = `voltage${i}`;
-    const val = Number(body[key]);
-    if (
-      body[key] === null ||
-      body[key] === undefined ||
-      !Number.isFinite(val) ||
-      val < 0 ||
-      val > 50
-    ) {
+    const rawVal =
+      body[key] !== undefined && body[key] !== null
+        ? body[key]
+        : i === 6
+          ? body.voltageR1
+          : i === 7
+            ? body.voltageR2
+            : undefined;
+    const val = Number(rawVal);
+    if (rawVal === null || rawVal === undefined || !Number.isFinite(val) || val < 0 || val > 50) {
       return res.status(400).json({ error: `Invalid ${key} reading.` });
     }
     voltages[key] = Number(val.toFixed(2));
   }
+
+  const voltageR1 = body.voltageR1 !== undefined ? Number(Number(body.voltageR1).toFixed(2)) : voltages.voltage6;
+  const voltageR2 = body.voltageR2 !== undefined ? Number(Number(body.voltageR2).toFixed(2)) : voltages.voltage7;
 
   const boolFields = [
     "safe1",
@@ -254,12 +265,17 @@ app.post("/api/device/telemetry", requireDeviceKey, async (req, res) => {
     "safe3",
     "safe4",
     "safe5",
+    "safe6",
+    "safe7",
+    "safeR1",
+    "safeR2",
     "r1",
     "r2",
     "r3",
     "r4",
-    "motor1",
-    "motor2",
+    "manualRelay1Request",
+    "manualRelay3Request",
+    "ads1115Connected",
     "wifiConnected",
   ];
   for (const field of boolFields) {
@@ -272,41 +288,60 @@ app.post("/api/device/telemetry", requireDeviceKey, async (req, res) => {
   const telemetry = {
     deviceId,
     ...voltages,
+    voltageR1,
+    voltageR2,
     safe1: body.safe1,
     safe2: body.safe2,
     safe3: body.safe3,
     safe4: body.safe4,
     safe5: body.safe5,
+    safe6: body.safe6,
+    safe7: body.safe7,
+    safeR1: body.safeR1,
+    safeR2: body.safeR2,
     r1: body.r1,
     r2: body.r2,
     r3: body.r3,
     r4: body.r4,
-    motor1: body.motor1,
-    motor2: body.motor2,
+    manualRelay1Request: body.manualRelay1Request,
+    manualRelay3Request: body.manualRelay3Request,
+    ads1115Connected: body.ads1115Connected,
     wifiConnected: body.wifiConnected,
     uptime: Number.isFinite(Number(body.uptime)) ? Math.floor(Number(body.uptime)) : null,
     updatedAt: nowMs,
   };
 
+  const tStart = performance.now();
   try {
     const fastApiUrl = (process.env.FASTAPI_URL || "").trim().replace(/\/+$/, "");
     const fastApiKey = (process.env.FASTAPI_API_KEY || "").trim();
     if (fastApiUrl && fastApiKey) {
-      const faRes = await fetch(`${fastApiUrl}/api/v1/telemetry`, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          "X-FastAPI-Key": fastApiKey,
-        },
-        body: JSON.stringify(telemetry),
-        signal: AbortSignal.timeout(4000),
-      });
-      if (faRes.ok) {
-        const faData = await faRes.json();
-        return res.status(200).json({ ok: true, deviceId, updatedAt: faData.updatedAt || nowMs, via: "fastapi" });
+      try {
+        const faRes = await fetch(`${fastApiUrl}/api/v1/telemetry`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "X-FastAPI-Key": fastApiKey,
+          },
+          body: JSON.stringify(telemetry),
+          signal: AbortSignal.timeout(1200),
+        });
+        if (faRes.ok) {
+          const faData = await faRes.json();
+          broadcastTelemetry({
+            type: "telemetry",
+            deviceId,
+            telemetry,
+            metrics: { processingMs: faData.processingMs ?? null, redisMs: faData.redisMs ?? null },
+          });
+          return res.status(200).json({ ok: true, deviceId, updatedAt: faData.updatedAt || nowMs, via: "fastapi" });
+        }
+      } catch {
+        // Fall through to direct Redis
       }
     }
 
+    const rStart = performance.now();
     const redis = getRedis();
     const k = keysFor(deviceId);
     const pipeline = redis.pipeline();
@@ -318,12 +353,23 @@ app.post("/api/device/telemetry", requireDeviceKey, async (req, res) => {
       voltage3: telemetry.voltage3,
       voltage4: telemetry.voltage4,
       voltage5: telemetry.voltage5,
+      voltage6: telemetry.voltage6,
+      voltage7: telemetry.voltage7,
     });
     pipeline.ltrim(k.history, 0, 1799);
     pipeline.expire(k.history, TELEMETRY_TTL_SEC);
     await pipeline.exec();
+    const redisMs = Number((performance.now() - rStart).toFixed(2));
+    const processingMs = Number((performance.now() - tStart).toFixed(2));
 
-    return res.status(200).json({ ok: true, deviceId, updatedAt: nowMs });
+    broadcastTelemetry({
+      type: "telemetry",
+      deviceId,
+      telemetry,
+      metrics: { processingMs, redisMs },
+    });
+
+    return res.status(200).json({ ok: true, deviceId, updatedAt: nowMs, processingMs, redisMs });
   } catch (err) {
     return res.status(500).json({ error: err.message });
   }
@@ -336,32 +382,14 @@ app.get("/api/device/command", requireDeviceKey, async (req, res) => {
   }
 
   try {
-    const fastApiUrl = (process.env.FASTAPI_URL || "").trim().replace(/\/+$/, "");
-    const fastApiKey = (process.env.FASTAPI_API_KEY || "").trim();
-    if (fastApiUrl && fastApiKey) {
-      const faRes = await fetch(`${fastApiUrl}/api/v1/telemetry`, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          "X-FastAPI-Key": fastApiKey,
-        },
-        body: JSON.stringify(telemetry),
-        signal: AbortSignal.timeout(4000),
-      });
-      if (faRes.ok) {
-        const faData = await faRes.json();
-        return res.status(200).json({ ok: true, deviceId, updatedAt: faData.updatedAt || nowMs, via: "fastapi" });
-      }
-    }
-
     const redis = getRedis();
     const k = keysFor(deviceId);
     const raw = await redis.get(k.commands);
     const parsed = raw && typeof raw === "string" ? JSON.parse(raw) : raw;
 
     return res.status(200).json({
-      motor1: Boolean(parsed?.motor1),
-      motor2: Boolean(parsed?.motor2),
+      relay1: Boolean(parsed?.relay1),
+      relay3: Boolean(parsed?.relay3),
     });
   } catch (err) {
     return res.status(500).json({ error: err.message });
@@ -393,6 +421,39 @@ app.get("/api/analysis", requireDashboardAuth, async (req, res) => {
   }
 });
 
+app.get("/api/sensor-status", requireDashboardAuth, async (req, res) => {
+  const tStart = performance.now();
+  const deviceId = resolveDeviceId(req.query.deviceId);
+  if (!deviceId) {
+    return res.status(400).json({ error: "Invalid deviceId." });
+  }
+  try {
+    const rStart = performance.now();
+    const redis = getRedis();
+    const k = keysFor(deviceId);
+    const [rawTelemetry, rawCommands] = await redis.mget(k.telemetry, k.commands);
+    const redisMs = Number((performance.now() - rStart).toFixed(2));
+    const telemetry = rawTelemetry ? (typeof rawTelemetry === "string" ? JSON.parse(rawTelemetry) : rawTelemetry) : null;
+    const commands = rawCommands ? (typeof rawCommands === "string" ? JSON.parse(rawCommands) : rawCommands) : { motor1: false, motor2: false };
+    const ageMs = telemetry?.updatedAt ? Date.now() - telemetry.updatedAt : null;
+    const online = ageMs !== null && ageMs <= STALE_AFTER_MS;
+    const processingMs = Number((performance.now() - tStart).toFixed(2));
+    return res.status(200).json({
+      deviceId,
+      online,
+      telemetryAgeMs: ageMs,
+      telemetry: online ? telemetry : null,
+      lastSeenAt: telemetry?.updatedAt || null,
+      commands: { relay1: Boolean(commands.relay1), relay3: Boolean(commands.relay3), requestedAt: commands.requestedAt || null },
+      processingMs,
+      redisMs,
+      serverTime: Date.now(),
+    });
+  } catch (err) {
+    return res.status(500).json({ deviceId, online: false, error: err.message });
+  }
+});
+
 app.get("/api/telemetry", requireDashboardAuth, async (req, res) => {
   const deviceId = resolveDeviceId(req.query.deviceId);
   if (!deviceId) {
@@ -405,24 +466,6 @@ app.get("/api/telemetry", requireDashboardAuth, async (req, res) => {
   const maxPoints = Math.min(1800, Math.ceil(rangeMs / 2000) + 10);
 
   try {
-    const fastApiUrl = (process.env.FASTAPI_URL || "").trim().replace(/\/+$/, "");
-    const fastApiKey = (process.env.FASTAPI_API_KEY || "").trim();
-    if (fastApiUrl && fastApiKey) {
-      const faRes = await fetch(`${fastApiUrl}/api/v1/telemetry`, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          "X-FastAPI-Key": fastApiKey,
-        },
-        body: JSON.stringify(telemetry),
-        signal: AbortSignal.timeout(4000),
-      });
-      if (faRes.ok) {
-        const faData = await faRes.json();
-        return res.status(200).json({ ok: true, deviceId, updatedAt: faData.updatedAt || nowMs, via: "fastapi" });
-      }
-    }
-
     const redis = getRedis();
     const k = keysFor(deviceId);
     const [rawTelemetry, rawCommands, rawHistory] = await Promise.all([
@@ -461,8 +504,8 @@ app.get("/api/telemetry", requireDashboardAuth, async (req, res) => {
       telemetry: online ? telemetry : null,
       lastSeenAt: telemetry?.updatedAt || null,
       commands: {
-        motor1: Boolean(commands.motor1),
-        motor2: Boolean(commands.motor2),
+        relay1: Boolean(commands.relay1),
+        relay3: Boolean(commands.relay3),
         requestedAt: commands.requestedAt || null,
       },
       history,
@@ -481,38 +524,23 @@ app.get("/api/telemetry", requireDashboardAuth, async (req, res) => {
 
 app.post("/api/command", requireDashboardAuth, commandRateLimiter, async (req, res) => {
   const deviceId = resolveDeviceId(req.body?.deviceId);
-  const motor = Number(req.body?.motor);
+  const relay = Number(req.body?.relay);
   const state = req.body?.state;
 
   if (!deviceId) {
     return res.status(400).json({ error: "Invalid deviceId." });
   }
-  if (motor !== 1 && motor !== 2) {
-    return res.status(400).json({ error: "Motor must be 1 or 2." });
+  if (relay === 2 || relay === 4) {
+    return res.status(403).json({ error: "Relay 2 and Relay 4 are controlled automatically by ESP32 voltage protection." });
+  }
+  if (relay !== 1 && relay !== 3) {
+    return res.status(400).json({ error: "Relay must be 1 or 3." });
   }
   if (typeof state !== "boolean") {
     return res.status(400).json({ error: "State must be a boolean." });
   }
 
   try {
-    const fastApiUrl = (process.env.FASTAPI_URL || "").trim().replace(/\/+$/, "");
-    const fastApiKey = (process.env.FASTAPI_API_KEY || "").trim();
-    if (fastApiUrl && fastApiKey) {
-      const faRes = await fetch(`${fastApiUrl}/api/v1/telemetry`, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          "X-FastAPI-Key": fastApiKey,
-        },
-        body: JSON.stringify(telemetry),
-        signal: AbortSignal.timeout(4000),
-      });
-      if (faRes.ok) {
-        const faData = await faRes.json();
-        return res.status(200).json({ ok: true, deviceId, updatedAt: faData.updatedAt || nowMs, via: "fastapi" });
-      }
-    }
-
     const redis = getRedis();
     const k = keysFor(deviceId);
     const rawCmd = await redis.get(k.commands);
@@ -520,11 +548,11 @@ app.post("/api/command", requireDashboardAuth, commandRateLimiter, async (req, r
       ? typeof rawCmd === "string"
         ? JSON.parse(rawCmd)
         : rawCmd
-      : { motor1: false, motor2: false };
+      : { relay1: false, relay3: false };
 
     const updated = {
-      motor1: motor === 1 ? state : Boolean(current.motor1),
-      motor2: motor === 2 ? state : Boolean(current.motor2),
+      relay1: relay === 1 ? state : Boolean(current.relay1),
+      relay3: relay === 3 ? state : Boolean(current.relay3),
       requestedAt: Date.now(),
     };
 
@@ -535,6 +563,18 @@ app.post("/api/command", requireDashboardAuth, commandRateLimiter, async (req, r
   }
 });
 
-app.listen(PORT, HOST, () => {
-  console.log(`[Dual Line Monitoring] Server listening on http://${HOST}:${PORT}`);
+const server = http.createServer(app);
+const wss = new WebSocketServer({ server, path: "/ws/telemetry" });
+
+function broadcastTelemetry(payload) {
+  const msg = JSON.stringify(payload);
+  for (const client of wss.clients) {
+    if (client.readyState === 1) {
+      client.send(msg);
+    }
+  }
+}
+
+server.listen(PORT, HOST, () => {
+  console.log(`[Five Line Monitoring] Server listening on http://${HOST}:${PORT}`);
 });
